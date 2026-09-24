@@ -1,4 +1,5 @@
 演算法 Term Project 實施要點
+https://nsysucbyang.github.io/my-site/course/algo/algo_index.htm
 
 每個同學以Voronoi diagram 為題目，將 課本的Voronoi diagram 演算法撰寫程式，加以測試分析。若能改良演算法，則更佳。最後需繳交一份完整成果報告。 可以使用AI工具輔助程式設計，但須於成果報告呈現使用AI的方式(可列出與AI之對話)
 
