@@ -27,6 +27,11 @@ CANVAS_HEIGHT = 600
 
 EPS = 1e-7
 
+# Recursive merge geometry may have Voronoi vertices outside the
+# visible canvas.  Keep a large internal box, then clip only when
+# converting edges for drawing or output.
+MERGE_EXTENT = 1_000_000_000.0
+
 
 # ============================================================
 # Geometry data structures
@@ -45,14 +50,27 @@ class Segment:
 
 
 @dataclass
+class VoronoiEdge:
+    """A drawable edge together with the two sites that generated it."""
+    start: Point
+    end: Point
+    site1: Point
+    site2: Point
+
+
+@dataclass
 class Diagram:
     """
     cells:
         key   = generator/site
         value = polygon representing this site's Voronoi cell
+
+    voronoi_edges:
+        generator-aware edges produced by textbook D&C merges
     """
     sites: List[Point]
     cells: Dict[Point, List[Point]]
+    voronoi_edges: Optional[List[VoronoiEdge]] = None
 
 
 @dataclass
@@ -71,6 +89,7 @@ class StepEvent:
     left: Optional[Diagram] = None
     right: Optional[Diagram] = None
     merged: Optional[Diagram] = None
+    hyperplane: Optional[List[VoronoiEdge]] = None
 
 
 # ============================================================
@@ -106,151 +125,6 @@ def initial_canvas_polygon() -> List[Point]:
 
 
 # ============================================================
-# Half-plane clipping
-#
-# Keep positions X such that:
-#
-#       distance(X, site) <= distance(X, other)
-#
-# Expand:
-#
-#       (Xx-site.x)^2 + (Xy-site.y)^2
-#            <=
-#       (Xx-other.x)^2 + (Xy-other.y)^2
-#
-# Simplification gives:
-#
-# 2(other.x-site.x)Xx + 2(other.y-site.y)Xy
-#      <= other.x² + other.y² - site.x² - site.y²
-# ============================================================
-
-def half_plane_value(
-    p: Point,
-    a: float,
-    b: float,
-    c: float
-) -> float:
-    return a * p.x + b * p.y - c
-
-
-def line_intersection_halfplane_boundary(
-    p1: Point,
-    p2: Point,
-    a: float,
-    b: float,
-    c: float
-) -> Point:
-
-    v1 = half_plane_value(p1, a, b, c)
-    v2 = half_plane_value(p2, a, b, c)
-
-    denominator = v1 - v2
-
-    if abs(denominator) < EPS:
-        return p1
-
-    t = v1 / denominator
-
-    x = p1.x + t * (p2.x - p1.x)
-    y = p1.y + t * (p2.y - p1.y)
-
-    return normalize_point(Point(x, y))
-
-
-def clip_polygon_by_site(
-    polygon: List[Point],
-    site: Point,
-    other: Point
-) -> List[Point]:
-
-    if not polygon:
-        return []
-
-    # Duplicate generator
-    if same_point(site, other):
-        return polygon
-
-    a = 2.0 * (other.x - site.x)
-    b = 2.0 * (other.y - site.y)
-
-    c = (
-        other.x * other.x
-        + other.y * other.y
-        - site.x * site.x
-        - site.y * site.y
-    )
-
-    result = []
-
-    n = len(polygon)
-
-    for i in range(n):
-
-        current = polygon[i]
-        nxt = polygon[(i + 1) % n]
-
-        current_value = half_plane_value(current, a, b, c)
-        next_value = half_plane_value(nxt, a, b, c)
-
-        current_inside = current_value <= EPS
-        next_inside = next_value <= EPS
-
-        # inside -> inside
-        if current_inside and next_inside:
-            result.append(nxt)
-
-        # inside -> outside
-        elif current_inside and not next_inside:
-            intersection = line_intersection_halfplane_boundary(
-                current,
-                nxt,
-                a,
-                b,
-                c
-            )
-
-            result.append(intersection)
-
-        # outside -> inside
-        elif not current_inside and next_inside:
-            intersection = line_intersection_halfplane_boundary(
-                current,
-                nxt,
-                a,
-                b,
-                c
-            )
-
-            result.append(intersection)
-            result.append(nxt)
-
-    return remove_duplicate_polygon_points(result)
-
-
-def remove_duplicate_polygon_points(
-    polygon: List[Point]
-) -> List[Point]:
-
-    if not polygon:
-        return []
-
-    result = []
-
-    for p in polygon:
-
-        if not result or not same_point(result[-1], p):
-            result.append(p)
-
-    if (
-        len(result) >= 2
-        and same_point(result[0], result[-1])
-    ):
-        result.pop()
-
-    return result
-
-
-# ============================================================
 # Base diagram
 # ============================================================
 
@@ -265,79 +139,821 @@ def make_single_site_diagram(site: Point) -> Diagram:
 
 
 # ============================================================
-# Divide-and-Conquer merge
-#
-# Important:
-#
-# left diagram already guarantees:
-#     p <= every other left generator
-#
-# During merge we only need to additionally impose:
-#     p <= every right generator
-#
-# Same logic for right cells.
+# Textbook Divide-and-Conquer merge
 # ============================================================
+
+def cross(origin: Point, a: Point, b: Point) -> float:
+    """Signed 2-D cross product of OA and OB."""
+
+    return (
+        (a.x - origin.x) * (b.y - origin.y)
+        - (a.y - origin.y) * (b.x - origin.x)
+    )
+
+
+def convex_hull(points: List[Point]) -> List[Point]:
+    """Return unique hull vertices in deterministic counterclockwise order."""
+
+    unique = sorted(
+        set(points),
+        key=lambda p: (p.x, p.y)
+    )
+
+    if len(unique) <= 2:
+        return unique
+
+    lower = []
+
+    for point in unique:
+        while (
+            len(lower) >= 2
+            and cross(lower[-2], lower[-1], point) <= EPS
+        ):
+            lower.pop()
+
+        lower.append(point)
+
+    upper = []
+
+    for point in reversed(unique):
+        while (
+            len(upper) >= 2
+            and cross(upper[-2], upper[-1], point) <= EPS
+        ):
+            upper.pop()
+
+        upper.append(point)
+
+    # The hull is needed because the upper and lower bridges
+    # determine where the merge hyperplane starts and ends.
+    return lower[:-1] + upper[:-1]
+
+
+def _find_common_tangent(
+    left_hull: List[Point],
+    right_hull: List[Point],
+    upper: bool
+) -> Tuple[Point, Point]:
+    """Find a supporting bridge by checking every hull pair."""
+
+    if not left_hull or not right_hull:
+        raise ValueError("Both hulls need at least one site.")
+
+    all_points = left_hull + right_hull
+    candidates = []
+
+    for left_site in left_hull:
+        for right_site in right_hull:
+            side_values = [
+                cross(left_site, right_site, point)
+                for point in all_points
+            ]
+
+            # Screen y-coordinates grow downward.  Therefore points
+            # below an upper bridge have a positive cross product.
+            valid = (
+                all(value >= -EPS for value in side_values)
+                if upper
+                else all(value <= EPS for value in side_values)
+            )
+
+            if valid:
+                average_y = (left_site.y + right_site.y) / 2.0
+                vertical_tie_break = average_y if upper else -average_y
+
+                candidates.append(
+                    (
+                        distance(left_site, right_site),
+                        vertical_tie_break,
+                        left_site.x,
+                        left_site.y,
+                        right_site.x,
+                        right_site.y,
+                        left_site,
+                        right_site,
+                    )
+                )
+
+    if not candidates:
+        raise RuntimeError("Could not find a common hull tangent.")
+
+    # The distance tie-break chooses adjacent sites when all sites are
+    # collinear, instead of selecting a bridge across several sites.
+    best = min(candidates)
+
+    return best[-2], best[-1]
+
+
+def find_upper_tangent(
+    left_hull: List[Point],
+    right_hull: List[Point]
+) -> Tuple[Point, Point]:
+    return _find_common_tangent(left_hull, right_hull, True)
+
+
+def find_lower_tangent(
+    left_hull: List[Point],
+    right_hull: List[Point]
+) -> Tuple[Point, Point]:
+    return _find_common_tangent(left_hull, right_hull, False)
+
+
+def perpendicular_bisector_line(
+    p1: Point,
+    p2: Point
+) -> Tuple[float, float, float]:
+    """Return a, b, c for the bisector line ax + by = c."""
+
+    if same_point(p1, p2):
+        raise ValueError("A bisector needs two different sites.")
+
+    a = p2.x - p1.x
+    b = p2.y - p1.y
+    c = (
+        p2.x * p2.x
+        + p2.y * p2.y
+        - p1.x * p1.x
+        - p1.y * p1.y
+    ) / 2.0
+
+    return a, b, c
+
+
+def _clip_infinite_line_to_box(
+    line: Tuple[float, float, float],
+    minimum_x: float,
+    maximum_x: float,
+    minimum_y: float,
+    maximum_y: float
+) -> Optional[Segment]:
+    """Clip an infinite line to an axis-aligned rectangular box."""
+
+    a, b, c = line
+    intersections = []
+
+    if abs(b) > EPS:
+        for x in (minimum_x, maximum_x):
+            y = (c - a * x) / b
+
+            if minimum_y - EPS <= y <= maximum_y + EPS:
+                intersections.append(
+                    Point(
+                        x,
+                        max(minimum_y, min(maximum_y, y))
+                    )
+                )
+
+    if abs(a) > EPS:
+        for y in (minimum_y, maximum_y):
+            x = (c - b * y) / a
+
+            if minimum_x - EPS <= x <= maximum_x + EPS:
+                intersections.append(
+                    Point(
+                        max(minimum_x, min(maximum_x, x)),
+                        y
+                    )
+                )
+
+    unique = []
+
+    for point in intersections:
+        if not any(same_point(point, old) for old in unique):
+            unique.append(point)
+
+    if len(unique) < 2:
+        return None
+
+    # Corner intersections can produce more than two candidates.
+    best_pair = max(
+        (
+            (first, second)
+            for i, first in enumerate(unique)
+            for second in unique[i + 1:]
+        ),
+        key=lambda pair: distance(pair[0], pair[1])
+    )
+
+    return Segment(*best_pair)
+
+
+def clip_infinite_line_to_canvas(
+    line: Tuple[float, float, float]
+) -> Optional[Segment]:
+    """Clip an infinite line to the rectangular drawing canvas."""
+
+    return _clip_infinite_line_to_box(
+        line,
+        0.0,
+        float(CANVAS_WIDTH),
+        0.0,
+        float(CANVAS_HEIGHT)
+    )
+
+
+def clip_segment_to_canvas(
+    segment: Segment
+) -> Optional[Segment]:
+    """Clip a finite segment to the canvas with Liang-Barsky."""
+
+    x0 = segment.start.x
+    y0 = segment.start.y
+    dx = segment.end.x - x0
+    dy = segment.end.y - y0
+    entering = 0.0
+    leaving = 1.0
+
+    for boundary_delta, boundary_distance in (
+        (-dx, x0),
+        (dx, CANVAS_WIDTH - x0),
+        (-dy, y0),
+        (dy, CANVAS_HEIGHT - y0),
+    ):
+        if abs(boundary_delta) <= EPS:
+            if boundary_distance < -EPS:
+                return None
+
+            continue
+
+        ratio = boundary_distance / boundary_delta
+
+        if boundary_delta < 0:
+            entering = max(entering, ratio)
+        else:
+            leaving = min(leaving, ratio)
+
+        if entering > leaving:
+            return None
+
+    start = normalize_point(
+        Point(
+            x0 + entering * dx,
+            y0 + entering * dy
+        )
+    )
+    end = normalize_point(
+        Point(
+            x0 + leaving * dx,
+            y0 + leaving * dy
+        )
+    )
+
+    if distance(start, end) <= EPS:
+        return None
+
+    return Segment(start, end)
+
+
+def _bisector_direction(
+    left_site: Point,
+    right_site: Point
+) -> Tuple[float, float]:
+    """Orient a bisector so the left generator stays on its left side."""
+
+    a, b, _ = perpendicular_bisector_line(left_site, right_site)
+    dx = -b
+    dy = a
+    midpoint = Point(
+        (left_site.x + right_site.x) / 2.0,
+        (left_site.y + right_site.y) / 2.0
+    )
+    side = (
+        dx * (left_site.y - midpoint.y)
+        - dy * (left_site.x - midpoint.x)
+    )
+
+    if side < 0:
+        dx = -dx
+        dy = -dy
+
+    length = math.hypot(dx, dy)
+
+    return dx / length, dy / length
+
+
+def _ray_segment_intersection(
+    origin: Point,
+    direction: Tuple[float, float],
+    start: Point,
+    end: Point
+):
+    """Return (point, ray_parameter) for a forward ray hit."""
+
+    rx, ry = direction
+    sx = end.x - start.x
+    sy = end.y - start.y
+    denominator = rx * sy - ry * sx
+
+    if abs(denominator) <= EPS:
+        return None
+
+    qx = start.x - origin.x
+    qy = start.y - origin.y
+    ray_parameter = (qx * sy - qy * sx) / denominator
+    segment_parameter = (qx * ry - qy * rx) / denominator
+
+    if (
+        ray_parameter <= EPS
+        or segment_parameter < -EPS
+        or segment_parameter > 1.0 + EPS
+    ):
+        return None
+
+    point = Point(
+        origin.x + ray_parameter * rx,
+        origin.y + ray_parameter * ry
+    )
+
+    return point, ray_parameter
+
+
+def _other_generator(
+    edge: VoronoiEdge,
+    active_site: Point
+) -> Optional[Point]:
+    if same_point(edge.site1, active_site):
+        return edge.site2
+
+    if same_point(edge.site2, active_site):
+        return edge.site1
+
+    return None
+
+
+def diagram_voronoi_edges(
+    diagram: Diagram
+) -> List[VoronoiEdge]:
+    """Return generator-aware edges, deriving them from cells if needed."""
+
+    if diagram.voronoi_edges is not None:
+        return list(diagram.voronoi_edges)
+
+    records = {}
+
+    for site, polygon in diagram.cells.items():
+        for index in range(len(polygon)):
+            start = polygon[index]
+            end = polygon[(index + 1) % len(polygon)]
+
+            if (
+                distance(start, end) < EPS
+                or is_canvas_border_segment(start, end)
+            ):
+                continue
+
+            key = segment_key(start, end)
+
+            if key not in records:
+                records[key] = [start, end, []]
+
+            if site not in records[key][2]:
+                records[key][2].append(site)
+
+    result = []
+
+    for start, end, owners in records.values():
+        if len(owners) >= 2:
+            result.append(
+                VoronoiEdge(
+                    start,
+                    end,
+                    owners[0],
+                    owners[1]
+                )
+            )
+
+    return result
+
+
+def _ordered_canvas_endpoints(
+    segment: Segment,
+    direction: Tuple[float, float]
+) -> Tuple[Point, Point]:
+    dx, dy = direction
+    first_projection = segment.start.x * dx + segment.start.y * dy
+    second_projection = segment.end.x * dx + segment.end.y * dy
+
+    if first_projection <= second_projection:
+        return segment.start, segment.end
+
+    return segment.end, segment.start
+
+
+def trace_hyperplane(
+    left_diagram: Diagram,
+    right_diagram: Diagram,
+    upper_tangent: Tuple[Point, Point],
+    lower_tangent: Tuple[Point, Point]
+) -> List[VoronoiEdge]:
+    """Trace the piecewise-linear separator from upper to lower bridge."""
+
+    left_edges = diagram_voronoi_edges(left_diagram)
+    right_edges = diagram_voronoi_edges(right_diagram)
+    active_left, active_right = upper_tangent
+    lower_left, lower_right = lower_tangent
+    current_point = None
+    hyperplane = []
+    previous_hits = set()
+    max_iterations = 10 * (
+        len(left_diagram.sites)
+        + len(right_diagram.sites)
+    )
+
+    for _ in range(max_iterations):
+        line = perpendicular_bisector_line(
+            active_left,
+            active_right
+        )
+        clipped = _clip_infinite_line_to_box(
+            line,
+            -MERGE_EXTENT,
+            MERGE_EXTENT,
+            -MERGE_EXTENT,
+            MERGE_EXTENT
+        )
+
+        if clipped is None:
+            raise RuntimeError("Active bisector does not cross the canvas.")
+
+        direction = _bisector_direction(
+            active_left,
+            active_right
+        )
+        line_start, line_end = _ordered_canvas_endpoints(
+            clipped,
+            direction
+        )
+
+        if current_point is None:
+            current_point = line_start
+
+        exit_hit = _ray_segment_intersection(
+            current_point,
+            direction,
+            line_start,
+            line_end
+        )
+
+        if exit_hit is None:
+            # At the initial boundary the forward endpoint is line_end.
+            exit_point = line_end
+            exit_parameter = distance(current_point, line_end)
+        else:
+            exit_point, exit_parameter = exit_hit
+
+        if (
+            same_point(active_left, lower_left)
+            and same_point(active_right, lower_right)
+        ):
+            if distance(current_point, exit_point) > EPS:
+                hyperplane.append(
+                    VoronoiEdge(
+                        current_point,
+                        exit_point,
+                        active_left,
+                        active_right
+                    )
+                )
+
+            return hyperplane
+
+        candidates = []
+
+        for side, edges, active_site in (
+            ("left", left_edges, active_left),
+            ("right", right_edges, active_right),
+        ):
+            for edge_index, edge in enumerate(edges):
+                next_site = _other_generator(edge, active_site)
+
+                if next_site is None:
+                    continue
+
+                # Ignore only the edge used at the immediately previous
+                # vertex.  It may be crossed again later in the chain.
+                if (side, edge_index) in previous_hits:
+                    continue
+
+                hit = _ray_segment_intersection(
+                    current_point,
+                    direction,
+                    edge.start,
+                    edge.end
+                )
+
+                if hit is None:
+                    continue
+
+                hit_point, ray_parameter = hit
+
+                if ray_parameter <= exit_parameter + EPS:
+                    candidates.append(
+                        (
+                            ray_parameter,
+                            side,
+                            edge_index,
+                            hit_point,
+                            next_site,
+                        )
+                    )
+
+        if not candidates:
+            raise RuntimeError(
+                "Hyperplane tracing reached the internal boundary "
+                "before the lower tangent pair."
+            )
+
+        nearest_parameter = min(item[0] for item in candidates)
+        nearest = [
+            item
+            for item in candidates
+            if abs(item[0] - nearest_parameter) <= 1e-5
+        ]
+        hit_point = nearest[0][3]
+
+        if distance(current_point, hit_point) > EPS:
+            hyperplane.append(
+                VoronoiEdge(
+                    current_point,
+                    hit_point,
+                    active_left,
+                    active_right
+                )
+            )
+
+        # The merge hyperplane is piecewise linear.  A hit on a child
+        # Voronoi edge replaces that child's active generator.
+        current_hits = set()
+
+        for side in ("left", "right"):
+            side_hits = [item for item in nearest if item[1] == side]
+
+            if not side_hits:
+                continue
+
+            target = lower_left if side == "left" else lower_right
+            chosen = next(
+                (
+                    item for item in side_hits
+                    if same_point(item[4], target)
+                ),
+                min(
+                    side_hits,
+                    key=lambda item: (
+                        item[4].x,
+                        item[4].y
+                    )
+                )
+            )
+
+            if side == "left":
+                active_left = chosen[4]
+            else:
+                active_right = chosen[4]
+
+            current_hits.add((side, chosen[2]))
+
+        previous_hits = current_hits
+        current_point = hit_point
+
+    raise RuntimeError("Hyperplane tracing exceeded its safety limit.")
+
+
+def _segment_intersection_parameter(
+    first_start: Point,
+    first_end: Point,
+    second_start: Point,
+    second_end: Point
+):
+    """Return the parameter on the first segment at an intersection."""
+
+    rx = first_end.x - first_start.x
+    ry = first_end.y - first_start.y
+    sx = second_end.x - second_start.x
+    sy = second_end.y - second_start.y
+    denominator = rx * sy - ry * sx
+
+    if abs(denominator) <= EPS:
+        return None
+
+    qx = second_start.x - first_start.x
+    qy = second_start.y - first_start.y
+    first_parameter = (qx * sy - qy * sx) / denominator
+    second_parameter = (qx * ry - qy * rx) / denominator
+
+    if (
+        -EPS <= first_parameter <= 1.0 + EPS
+        and -EPS <= second_parameter <= 1.0 + EPS
+    ):
+        return max(0.0, min(1.0, first_parameter))
+
+    return None
+
+
+def _trim_diagram_edges(
+    diagram: Diagram,
+    hyperplane: List[VoronoiEdge],
+    keep_left_side: bool,
+    opposing_sites: Optional[List[Point]] = None
+) -> List[VoronoiEdge]:
+    """Split child edges at HP crossings and keep their valid side."""
+
+    if not hyperplane:
+        return diagram_voronoi_edges(diagram)
+
+    trimmed = []
+    if opposing_sites is None:
+        opposing_sites = sorted(
+            {
+                edge.site2 if keep_left_side else edge.site1
+                for edge in hyperplane
+            },
+            key=lambda site: (site.x, site.y)
+        )
+
+    for edge in diagram_voronoi_edges(diagram):
+        parameters = [0.0, 1.0]
+
+        for hp_edge in hyperplane:
+            parameter = _segment_intersection_parameter(
+                edge.start,
+                edge.end,
+                hp_edge.start,
+                hp_edge.end
+            )
+
+            if parameter is not None:
+                parameters.append(parameter)
+
+        parameters = sorted(set(round(value, 10) for value in parameters))
+
+        for start_parameter, end_parameter in zip(
+            parameters,
+            parameters[1:]
+        ):
+            # Parameters can be extremely close on the large internal
+            # box while still representing a long visible edge.
+            if end_parameter <= start_parameter:
+                continue
+
+            dx = edge.end.x - edge.start.x
+            dy = edge.end.y - edge.start.y
+            start = Point(
+                edge.start.x + start_parameter * dx,
+                edge.start.y + start_parameter * dy
+            )
+            end = Point(
+                edge.start.x + end_parameter * dx,
+                edge.start.y + end_parameter * dy
+            )
+            midpoint = Point(
+                (start.x + end.x) / 2.0,
+                (start.y + end.y) / 2.0
+            )
+            generator_distance = distance(midpoint, edge.site1)
+
+            # HP intersections divide the old edge into candidate
+            # pieces.  Keep only a piece whose child generators remain
+            # no farther than every generator across the separator.
+            keep = all(
+                generator_distance
+                <= distance(midpoint, site) + 1e-5
+                for site in opposing_sites
+            )
+
+            if keep and distance(start, end) > EPS:
+                trimmed.append(
+                    VoronoiEdge(
+                        start,
+                        end,
+                        edge.site1,
+                        edge.site2
+                    )
+                )
+
+    return trimmed
+
+
+def trim_left_diagram(
+    diagram: Diagram,
+    hyperplane: List[VoronoiEdge],
+    opposing_sites: Optional[List[Point]] = None
+) -> List[VoronoiEdge]:
+    # Remove portions of the left VD on the right side of HP.
+    return _trim_diagram_edges(
+        diagram,
+        hyperplane,
+        True,
+        opposing_sites
+    )
+
+
+def trim_right_diagram(
+    diagram: Diagram,
+    hyperplane: List[VoronoiEdge],
+    opposing_sites: Optional[List[Point]] = None
+) -> List[VoronoiEdge]:
+    # Remove portions of the right VD on the left side of HP.
+    return _trim_diagram_edges(
+        diagram,
+        hyperplane,
+        False,
+        opposing_sites
+    )
+
+
+def combine_merged_diagram(
+    left: Diagram,
+    right: Diagram,
+    trimmed_left: List[VoronoiEdge],
+    hyperplane: List[VoronoiEdge],
+    trimmed_right: List[VoronoiEdge]
+) -> Diagram:
+    """Combine trimmed child edges and HP without duplicate segments."""
+
+    combined = {}
+
+    for edge in trimmed_left + trimmed_right + hyperplane:
+        start, end = canonical_segment(edge.start, edge.end)
+        combined[segment_key(start, end)] = VoronoiEdge(
+            start,
+            end,
+            edge.site1,
+            edge.site2
+        )
+
+    result_edges = list(combined.values())
+    result_edges.sort(
+        key=lambda edge: (
+            edge.start.x,
+            edge.start.y,
+            edge.end.x,
+            edge.end.y,
+        )
+    )
+
+    return Diagram(
+        sites=sorted(
+            set(left.sites + right.sites),
+            key=lambda point: (point.x, point.y)
+        ),
+        # Merged diagrams are represented by their generator-aware
+        # edges; child cell polygons are not recomputed during merge.
+        cells={},
+        voronoi_edges=result_edges
+    )
+
+
+def merge_diagrams_with_debug(
+    left: Diagram,
+    right: Diagram
+) -> Tuple[Diagram, List[VoronoiEdge]]:
+    # Step 1 of the textbook merge: compute both convex hulls.
+    left_hull = convex_hull(left.sites)
+    right_hull = convex_hull(right.sites)
+
+    # The common tangents select the first and last active pairs.
+    upper_tangent = find_upper_tangent(left_hull, right_hull)
+    lower_tangent = find_lower_tangent(left_hull, right_hull)
+
+    hyperplane = trace_hyperplane(
+        left,
+        right,
+        upper_tangent,
+        lower_tangent
+    )
+
+    trimmed_left = trim_left_diagram(
+        left,
+        hyperplane,
+        right.sites
+    )
+    trimmed_right = trim_right_diagram(
+        right,
+        hyperplane,
+        left.sites
+    )
+
+    merged = combine_merged_diagram(
+        left,
+        right,
+        trimmed_left,
+        hyperplane,
+        trimmed_right
+    )
+
+    # Return the exact HP consumed by trimming and combination so
+    # Step-by-Step can display it without tracing a second time.
+    return merged, hyperplane
+
 
 def merge_diagrams(
     left: Diagram,
     right: Diagram
 ) -> Diagram:
+    merged, _ = merge_diagrams_with_debug(left, right)
 
-    result_cells: Dict[Point, List[Point]] = {}
-
-    # --------------------------------------------------------
-    # Clip LEFT Voronoi cells using generators from RIGHT
-    # --------------------------------------------------------
-
-    for site in left.sites:
-
-        polygon = list(left.cells[site])
-
-        for other in right.sites:
-
-            polygon = clip_polygon_by_site(
-                polygon,
-                site,
-                other
-            )
-
-            if not polygon:
-                break
-
-        if polygon:
-            result_cells[site] = polygon
-
-    # --------------------------------------------------------
-    # Clip RIGHT Voronoi cells using generators from LEFT
-    # --------------------------------------------------------
-
-    for site in right.sites:
-
-        polygon = list(right.cells[site])
-
-        for other in left.sites:
-
-            polygon = clip_polygon_by_site(
-                polygon,
-                site,
-                other
-            )
-
-            if not polygon:
-                break
-
-        if polygon:
-            result_cells[site] = polygon
-
-    sites = sorted(
-        set(left.sites + right.sites),
-        key=lambda p: (p.x, p.y)
-    )
-
-    return Diagram(
-        sites=sites,
-        cells=result_cells
-    )
+    return merged
 
 
 # ============================================================
@@ -491,7 +1107,7 @@ def build_step_events(
             recursive_points[mid:]
         )
 
-        merged = merge_diagrams(
+        merged, hyperplane = merge_diagrams_with_debug(
             left,
             right
         )
@@ -511,7 +1127,8 @@ def build_step_events(
                 StepEvent(
                     kind="BEFORE_MERGE",
                     left=left,
-                    right=right
+                    right=right,
+                    hyperplane=hyperplane
                 )
             )
             events.append(
@@ -606,6 +1223,35 @@ def diagram_edges(
         return []
 
     edges = {}
+
+    # Textbook-merged diagrams already store their trimmed,
+    # generator-aware edges.  GUI and output still receive Segment.
+    if diagram.voronoi_edges is not None:
+        for edge in diagram.voronoi_edges:
+            clipped = clip_segment_to_canvas(
+                Segment(edge.start, edge.end)
+            )
+
+            if clipped is None:
+                continue
+
+            start, end = canonical_segment(
+                clipped.start,
+                clipped.end
+            )
+            edges[segment_key(start, end)] = Segment(start, end)
+
+        result = list(edges.values())
+        result.sort(
+            key=lambda edge: (
+                edge.start.x,
+                edge.start.y,
+                edge.end.x,
+                edge.end.y,
+            )
+        )
+
+        return result
 
     for polygon in diagram.cells.values():
 
@@ -880,6 +1526,7 @@ class VoronoiCanvas(QWidget):
 
         self.left_edges: List[Segment] = []
         self.right_edges: List[Segment] = []
+        self.hyperplane_edges: List[Segment] = []
 
         self.result_file_mode = False
 
@@ -915,6 +1562,7 @@ class VoronoiCanvas(QWidget):
         self.completed_step_edges = []
         self.left_edges = []
         self.right_edges = []
+        self.hyperplane_edges = []
 
         self.points_changed.emit()
 
@@ -927,6 +1575,11 @@ class VoronoiCanvas(QWidget):
     def paintEvent(self, event):
 
         painter = QPainter(self)
+
+        painter.fillRect(
+                self.rect(),
+                QColor(255, 255, 255)
+            )
 
         painter.setRenderHint(
             QPainter.RenderHint.Antialiasing
@@ -949,6 +1602,30 @@ class VoronoiCanvas(QWidget):
             CANVAS_WIDTH - 1,
             CANVAS_HEIGHT - 1
         )
+
+        # --------------------------------
+        # COMPLETED recursive diagrams
+        # --------------------------------
+
+        painter.setPen(
+            QPen(
+                QColor(20, 20, 20),
+                2
+            )
+        )
+
+        for edge in self.completed_step_edges:
+
+            painter.drawLine(
+                QPointF(
+                    edge.start.x,
+                    edge.start.y
+                ),
+                QPointF(
+                    edge.end.x,
+                    edge.end.y
+                )
+            )
 
         # --------------------------------
         # LEFT diagram
@@ -999,17 +1676,17 @@ class VoronoiCanvas(QWidget):
             )
 
         # --------------------------------
-        # FINAL diagram
+        # MERGE HYPERPLANE
         # --------------------------------
 
         painter.setPen(
             QPen(
-                QColor(20, 20, 20),
-                2
+                QColor(0, 180, 80),
+                3
             )
         )
 
-        for edge in self.final_edges:
+        for edge in self.hyperplane_edges:
 
             painter.drawLine(
                 QPointF(
@@ -1022,9 +1699,18 @@ class VoronoiCanvas(QWidget):
                 )
             )
 
-        # Previously solved recursive subproblems remain visible while
-        # recursion moves on to the next subproblem.
-        for edge in self.completed_step_edges:
+        # --------------------------------
+        # FINAL diagram
+        # --------------------------------
+
+        painter.setPen(
+            QPen(
+                QColor(20, 20, 20),
+                2
+            )
+        )
+
+        for edge in self.final_edges:
 
             painter.drawLine(
                 QPointF(
@@ -1080,6 +1766,7 @@ class VoronoiCanvas(QWidget):
         self.completed_step_edges = []
         self.left_edges = []
         self.right_edges = []
+        self.hyperplane_edges = []
 
         self.result_file_mode = False
 
@@ -1274,6 +1961,7 @@ class MainWindow(QMainWindow):
         self.canvas.final_edges = []
         self.canvas.left_edges = []
         self.canvas.right_edges = []
+        self.canvas.hyperplane_edges = []
 
         return True
 
@@ -1288,6 +1976,7 @@ class MainWindow(QMainWindow):
         self.canvas.completed_step_edges = []
         self.canvas.left_edges = []
         self.canvas.right_edges = []
+        self.canvas.hyperplane_edges = []
 
     def refresh_completed_step_edges(
         self,
@@ -1390,6 +2079,7 @@ class MainWindow(QMainWindow):
 
             self.canvas.left_edges = []
             self.canvas.right_edges = []
+            self.canvas.hyperplane_edges = []
 
             self.canvas.update()
 
@@ -1405,6 +2095,7 @@ class MainWindow(QMainWindow):
         if event.kind == "SHOW_POINT" and event.point is not None:
             self.canvas.left_edges = []
             self.canvas.right_edges = []
+            self.canvas.hyperplane_edges = []
             self.refresh_completed_step_edges()
 
             if event.point not in self.canvas.step_display_points:
@@ -1419,6 +2110,7 @@ class MainWindow(QMainWindow):
         elif event.kind == "SOLVE_PAIR" and event.diagram is not None:
             self.canvas.left_edges = []
             self.canvas.right_edges = []
+            self.canvas.hyperplane_edges = []
 
             key = frozenset(event.diagram.sites)
             self.completed_step_diagrams[key] = event.diagram
@@ -1441,11 +2133,22 @@ class MainWindow(QMainWindow):
             )
             self.canvas.left_edges = diagram_edges(event.left)
             self.canvas.right_edges = diagram_edges(event.right)
+            self.canvas.hyperplane_edges = []
+
+            # These are clipped Segment views of the exact HP that was
+            # already used to build event.merged.
+            for edge in event.hyperplane or []:
+                visible = clip_segment_to_canvas(
+                    Segment(edge.start, edge.end)
+                )
+
+                if visible is not None:
+                    self.canvas.hyperplane_edges.append(visible)
 
             self.status_label.setText(
                 f"Before Merge | Left = {len(event.left.sites)} sites, "
                 f"Right = {len(event.right.sites)} sites | "
-                "Blue = Left VD, Red = Right VD"
+                "Blue = Left VD, Red = Right VD, Green = HP"
             )
 
         elif (
@@ -1456,6 +2159,7 @@ class MainWindow(QMainWindow):
         ):
             self.canvas.left_edges = []
             self.canvas.right_edges = []
+            self.canvas.hyperplane_edges = []
 
             # Replace both completed child roots with their merged root.
             self.completed_step_diagrams.pop(
