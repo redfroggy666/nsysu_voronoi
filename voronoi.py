@@ -1,9 +1,9 @@
 import sys
 import math
 from dataclasses import dataclass
-from typing import List, Dict, Tuple
+from typing import List, Dict, Tuple, Optional
 
-from PyQt6.QtCore import Qt, QPointF
+from PyQt6.QtCore import Qt, QPointF, pyqtSignal
 from PyQt6.QtGui import QPainter, QPen, QColor
 from PyQt6.QtWidgets import (
     QApplication,
@@ -60,6 +60,17 @@ class MergeStep:
     left: Diagram
     right: Diagram
     merged: Diagram
+
+
+@dataclass
+class StepEvent:
+    """One visual action performed by the Step-by-Step button."""
+    kind: str
+    point: Optional[Point] = None
+    diagram: Optional[Diagram] = None
+    left: Optional[Diagram] = None
+    right: Optional[Diagram] = None
+    merged: Optional[Diagram] = None
 
 
 # ============================================================
@@ -349,7 +360,9 @@ def divide_and_conquer(
     if n == 1:
         return make_single_site_diagram(points[0])
 
-    mid = n // 2
+    # For odd-sized inputs, assign the extra site to the left side.
+    # This makes 3 sites split as [P1, P2] | [P3].
+    mid = (n + 1) // 2
 
     left_points = points[:mid]
     right_points = points[mid:]
@@ -415,6 +428,106 @@ def compute_voronoi(points: List[Point]):
     )
 
     return result, steps
+
+
+def build_step_events(
+    points: List[Point]
+) -> Tuple[Optional[Diagram], List[StepEvent]]:
+    """Build playback events in the algorithm's recursive order."""
+
+    unique = []
+    seen = set()
+
+    for p in points:
+        key = (
+            round(p.x, 8),
+            round(p.y, 8)
+        )
+
+        if key not in seen:
+            seen.add(key)
+            unique.append(p)
+
+    unique.sort(
+        key=lambda p: (p.x, p.y)
+    )
+
+    if not unique:
+        return None, []
+
+    events: List[StepEvent] = []
+
+    def solve_recursive(
+        recursive_points: List[Point]
+    ) -> Diagram:
+        """Mirror D&C and record one event per button press."""
+
+        recursive_points = sorted(
+            recursive_points,
+            key=lambda p: (p.x, p.y)
+        )
+
+        if len(recursive_points) == 1:
+            point = recursive_points[0]
+
+            # A site appears when recursion reaches its leaf.
+            events.append(
+                StepEvent(
+                    kind="SHOW_POINT",
+                    point=point
+                )
+            )
+
+            return make_single_site_diagram(point)
+
+        # Step-by-Step must use the same split rule as the real
+        # Divide-and-Conquer algorithm: the extra site goes left.
+        mid = (len(recursive_points) + 1) // 2
+
+        left = solve_recursive(
+            recursive_points[:mid]
+        )
+        right = solve_recursive(
+            recursive_points[mid:]
+        )
+
+        merged = merge_diagrams(
+            left,
+            right
+        )
+
+        if len(recursive_points) == 2:
+            # A 2-point base case has three visible actions:
+            # show P1, show P2, then draw their bisector.
+            events.append(
+                StepEvent(
+                    kind="SOLVE_PAIR",
+                    diagram=merged
+                )
+            )
+        else:
+            # Pause on both sides before every higher-level merge.
+            events.append(
+                StepEvent(
+                    kind="BEFORE_MERGE",
+                    left=left,
+                    right=right
+                )
+            )
+            events.append(
+                StepEvent(
+                    kind="AFTER_MERGE",
+                    merged=merged,
+                    left=left,
+                    right=right
+                )
+            )
+
+        return merged
+
+    result = solve_recursive(unique)
+
+    return result, events
 
 
 # ============================================================
@@ -742,6 +855,8 @@ def read_result_file(path: str):
 
 class VoronoiCanvas(QWidget):
 
+    points_changed = pyqtSignal()
+
     def __init__(self):
         super().__init__()
 
@@ -757,6 +872,11 @@ class VoronoiCanvas(QWidget):
         self.points: List[Point] = []
 
         self.final_edges: List[Segment] = []
+
+        # Step mode keeps its visible points and completed sub-diagrams
+        # separate from the original input and the normal Run result.
+        self.step_display_points: Optional[List[Point]] = None
+        self.completed_step_edges: List[Segment] = []
 
         self.left_edges: List[Segment] = []
         self.right_edges: List[Segment] = []
@@ -791,8 +911,12 @@ class VoronoiCanvas(QWidget):
         self.points.append(point)
 
         self.final_edges = []
+        self.step_display_points = None
+        self.completed_step_edges = []
         self.left_edges = []
         self.right_edges = []
+
+        self.points_changed.emit()
 
         self.update()
 
@@ -898,6 +1022,21 @@ class VoronoiCanvas(QWidget):
                 )
             )
 
+        # Previously solved recursive subproblems remain visible while
+        # recursion moves on to the next subproblem.
+        for edge in self.completed_step_edges:
+
+            painter.drawLine(
+                QPointF(
+                    edge.start.x,
+                    edge.start.y
+                ),
+                QPointF(
+                    edge.end.x,
+                    edge.end.y
+                )
+            )
+
         # --------------------------------
         # Input points
         # --------------------------------
@@ -915,7 +1054,13 @@ class VoronoiCanvas(QWidget):
 
         radius = 4
 
-        for point in self.points:
+        points_to_draw = (
+            self.step_display_points
+            if self.step_display_points is not None
+            else self.points
+        )
+
+        for point in points_to_draw:
 
             painter.drawEllipse(
                 QPointF(
@@ -931,6 +1076,8 @@ class VoronoiCanvas(QWidget):
         self.points = []
 
         self.final_edges = []
+        self.step_display_points = None
+        self.completed_step_edges = []
         self.left_edges = []
         self.right_edges = []
 
@@ -961,7 +1108,10 @@ class MainWindow(QMainWindow):
         self.current_diagram = None
 
         self.steps: List[MergeStep] = []
-        self.step_index = 0
+
+        self.step_events: List[StepEvent] = []
+        self.event_index = 0
+        self.completed_step_diagrams: Dict[frozenset, Diagram] = {}
 
         # ====================================================
         # Buttons
@@ -1033,6 +1183,10 @@ class MainWindow(QMainWindow):
 
         self.clear_button.clicked.connect(
             self.clear
+        )
+
+        self.canvas.points_changed.connect(
+            self.input_points_changed
         )
 
         # ====================================================
@@ -1108,9 +1262,67 @@ class MainWindow(QMainWindow):
 
         self.current_diagram = diagram
         self.steps = steps
-        self.step_index = 0
+
+        _, self.step_events = build_step_events(
+            self.canvas.points
+        )
+        self.event_index = 0
+        self.completed_step_diagrams = {}
+
+        self.canvas.step_display_points = []
+        self.canvas.completed_step_edges = []
+        self.canvas.final_edges = []
+        self.canvas.left_edges = []
+        self.canvas.right_edges = []
 
         return True
+
+    def reset_step_playback(self):
+        """Return the canvas to normal point display and forget playback."""
+
+        self.step_events = []
+        self.event_index = 0
+        self.completed_step_diagrams = {}
+
+        self.canvas.step_display_points = None
+        self.canvas.completed_step_edges = []
+        self.canvas.left_edges = []
+        self.canvas.right_edges = []
+
+    def refresh_completed_step_edges(
+        self,
+        excluded_diagrams=None
+    ):
+        """Combine completed roots without drawing duplicate segments."""
+
+        excluded_keys = {
+            frozenset(diagram.sites)
+            for diagram in (excluded_diagrams or [])
+        }
+        edges = {}
+
+        for key, diagram in self.completed_step_diagrams.items():
+
+            if key in excluded_keys:
+                continue
+
+            for edge in diagram_edges(diagram):
+                edges[segment_key(edge.start, edge.end)] = edge
+
+        self.canvas.completed_step_edges = list(
+            edges.values()
+        )
+
+    def input_points_changed(self):
+        """A mouse-added point invalidates all computed and step state."""
+
+        self.current_diagram = None
+        self.steps = []
+        self.reset_step_playback()
+
+        self.status_label.setText(
+            f"Point added. {len(self.canvas.points)} input point(s)."
+        )
 
     # ========================================================
     # Run
@@ -1128,18 +1340,14 @@ class MainWindow(QMainWindow):
 
             return
 
+        self.reset_step_playback()
+
         diagram, steps = compute_voronoi(
             self.canvas.points
         )
 
         self.current_diagram = diagram
         self.steps = steps
-
-        # Run from current Step state directly to end
-        self.step_index = len(steps)
-
-        self.canvas.left_edges = []
-        self.canvas.right_edges = []
 
         self.canvas.final_edges = diagram_edges(
             diagram
@@ -1171,72 +1379,101 @@ class MainWindow(QMainWindow):
 
             return
 
-        # Prepare first time
-        if not self.steps:
+        # Step-by-Step follows the same recursive order as the
+        # Divide-and-Conquer algorithm.
+        if not self.step_events and self.event_index == 0:
 
             if not self.prepare_algorithm():
                 return
 
-        # Single point
-        if not self.steps:
-
-            self.canvas.final_edges = []
-
-            self.status_label.setText(
-                "Only one site. No Voronoi edge."
-            )
-
-            self.canvas.update()
-
-            return
-
-        # -----------------------------------------------
-        # Finished all merge steps
-        # -----------------------------------------------
-
-        if self.step_index >= len(self.steps):
+        if self.event_index >= len(self.step_events):
 
             self.canvas.left_edges = []
             self.canvas.right_edges = []
 
-            self.canvas.final_edges = diagram_edges(
-                self.current_diagram
-            )
-
             self.canvas.update()
 
             self.status_label.setText(
-                "All merge steps completed."
+                "All Step-by-Step events completed."
             )
 
             return
 
-        # -----------------------------------------------
-        # Show state BEFORE this merge
-        # -----------------------------------------------
+        event = self.step_events[self.event_index]
+        self.event_index += 1
 
-        step = self.steps[self.step_index]
+        if event.kind == "SHOW_POINT" and event.point is not None:
+            self.canvas.left_edges = []
+            self.canvas.right_edges = []
+            self.refresh_completed_step_edges()
 
-        self.canvas.final_edges = []
+            if event.point not in self.canvas.step_display_points:
+                self.canvas.step_display_points.append(event.point)
 
-        self.canvas.left_edges = diagram_edges(
-            step.left
-        )
+            self.status_label.setText(
+                f"Step: Show point "
+                f"({clean_output_number(event.point.x)}, "
+                f"{clean_output_number(event.point.y)})"
+            )
 
-        self.canvas.right_edges = diagram_edges(
-            step.right
-        )
+        elif event.kind == "SOLVE_PAIR" and event.diagram is not None:
+            self.canvas.left_edges = []
+            self.canvas.right_edges = []
 
-        current_number = self.step_index + 1
+            key = frozenset(event.diagram.sites)
+            self.completed_step_diagrams[key] = event.diagram
+            self.refresh_completed_step_edges()
 
-        self.status_label.setText(
-            f"Merge {current_number}/{len(self.steps)}: "
-            f"LEFT = {len(step.left.sites)} site(s), "
-            f"RIGHT = {len(step.right.sites)} site(s). "
-            f"Press Step again for next merge."
-        )
+            self.status_label.setText(
+                "Step: Solve 2-point base case -> "
+                "draw Voronoi bisector"
+            )
 
-        self.step_index += 1
+        elif (
+            event.kind == "BEFORE_MERGE"
+            and event.left is not None
+            and event.right is not None
+        ):
+            # Child diagrams are temporarily colored instead of also
+            # being duplicated in black.
+            self.refresh_completed_step_edges(
+                [event.left, event.right]
+            )
+            self.canvas.left_edges = diagram_edges(event.left)
+            self.canvas.right_edges = diagram_edges(event.right)
+
+            self.status_label.setText(
+                f"Before Merge | Left = {len(event.left.sites)} sites, "
+                f"Right = {len(event.right.sites)} sites | "
+                "Blue = Left VD, Red = Right VD"
+            )
+
+        elif (
+            event.kind == "AFTER_MERGE"
+            and event.merged is not None
+            and event.left is not None
+            and event.right is not None
+        ):
+            self.canvas.left_edges = []
+            self.canvas.right_edges = []
+
+            # Replace both completed child roots with their merged root.
+            self.completed_step_diagrams.pop(
+                frozenset(event.left.sites),
+                None
+            )
+            self.completed_step_diagrams.pop(
+                frozenset(event.right.sites),
+                None
+            )
+            self.completed_step_diagrams[
+                frozenset(event.merged.sites)
+            ] = event.merged
+            self.refresh_completed_step_edges()
+
+            self.status_label.setText(
+                f"After Merge | {len(event.merged.sites)} sites merged"
+            )
 
         self.canvas.update()
 
@@ -1304,7 +1541,7 @@ class MainWindow(QMainWindow):
         self.current_diagram = None
 
         self.steps = []
-        self.step_index = 0
+        self.reset_step_playback()
 
         self.canvas.update()
 
@@ -1435,7 +1672,7 @@ class MainWindow(QMainWindow):
         self.current_diagram = None
 
         self.steps = []
-        self.step_index = 0
+        self.reset_step_playback()
 
         self.status_label.setText(
             f"Loaded output: "
@@ -1457,7 +1694,7 @@ class MainWindow(QMainWindow):
         self.current_diagram = None
 
         self.steps = []
-        self.step_index = 0
+        self.reset_step_playback()
 
         self.status_label.setText(
             "Canvas cleared."
