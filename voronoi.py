@@ -18,24 +18,15 @@ from PyQt6.QtWidgets import (
 )
 
 
-# ============================================================
-# Configuration
-# ============================================================
-
 CANVAS_WIDTH = 600
 CANVAS_HEIGHT = 600
 
 EPS = 1e-7
 
-# Recursive merge geometry may have Voronoi vertices outside the
-# visible canvas.  Keep a large internal box, then clip only when
-# converting edges for drawing or output.
+# 遞迴合併時，頂點可能落在畫布外；先保留較大的計算範圍，
+# 等到繪圖或輸出時再裁切。
 MERGE_EXTENT = 1_000_000_000.0
 
-
-# ============================================================
-# Geometry data structures
-# ============================================================
 
 @dataclass(frozen=True, order=True)
 class Point:
@@ -51,7 +42,7 @@ class Segment:
 
 @dataclass
 class VoronoiEdge:
-    """A drawable edge together with the two sites that generated it."""
+    """可繪製的邊，以及產生這條邊的兩個生成點。"""
     start: Point
     end: Point
     site1: Point
@@ -61,12 +52,12 @@ class VoronoiEdge:
 @dataclass
 class Diagram:
     """
-    cells:
-        key   = generator/site
-        value = polygon representing this site's Voronoi cell
+    cells：
+        key   = 生成點
+        value = 該點的 Voronoi 區域多邊形
 
-    voronoi_edges:
-        generator-aware edges produced by textbook D&C merges
+    voronoi_edges：
+        由分治合併產生、保留生成點資訊的邊
     """
     sites: List[Point]
     cells: Dict[Point, List[Point]]
@@ -82,7 +73,7 @@ class MergeStep:
 
 @dataclass
 class StepEvent:
-    """One visual action performed by the Step-by-Step button."""
+    """「逐步執行」按鈕所執行的一個畫面動作。"""
     kind: str
     point: Optional[Point] = None
     diagram: Optional[Diagram] = None
@@ -91,10 +82,6 @@ class StepEvent:
     merged: Optional[Diagram] = None
     hyperplane: Optional[List[VoronoiEdge]] = None
 
-
-# ============================================================
-# Basic geometry
-# ============================================================
 
 def distance(a: Point, b: Point) -> float:
     return math.hypot(a.x - b.x, a.y - b.y)
@@ -109,6 +96,7 @@ def same_point(a: Point, b: Point) -> bool:
 
 
 def normalize_point(p: Point) -> Point:
+    # 將繪製用的點限制在畫布範圍內。
     return Point(
         max(0.0, min(CANVAS_WIDTH, p.x)),
         max(0.0, min(CANVAS_HEIGHT, p.y)),
@@ -124,12 +112,8 @@ def initial_canvas_polygon() -> List[Point]:
     ]
 
 
-# ============================================================
-# Base diagram
-# ============================================================
-
 def make_single_site_diagram(site: Point) -> Diagram:
-
+    # 尚未合併時，單一生成點的區域就是整個畫布。
     return Diagram(
         sites=[site],
         cells={
@@ -138,12 +122,8 @@ def make_single_site_diagram(site: Point) -> Diagram:
     )
 
 
-# ============================================================
-# Textbook Divide-and-Conquer merge
-# ============================================================
-
 def cross(origin: Point, a: Point, b: Point) -> float:
-    """Signed 2-D cross product of OA and OB."""
+    """計算向量 OA 與 OB 的二維有向叉積。"""
 
     return (
         (a.x - origin.x) * (b.y - origin.y)
@@ -152,7 +132,7 @@ def cross(origin: Point, a: Point, b: Point) -> float:
 
 
 def convex_hull(points: List[Point]) -> List[Point]:
-    """Return unique hull vertices in deterministic counterclockwise order."""
+    """以固定的逆時針順序回傳凸包頂點，並去除重複點。"""
 
     unique = sorted(
         set(points),
@@ -184,8 +164,7 @@ def convex_hull(points: List[Point]) -> List[Point]:
 
         upper.append(point)
 
-    # The hull is needed because the upper and lower bridges
-    # determine where the merge hyperplane starts and ends.
+    # 上、下橋接點會決定合併分界線的起點與終點。
     return lower[:-1] + upper[:-1]
 
 
@@ -194,7 +173,7 @@ def _find_common_tangent(
     right_hull: List[Point],
     upper: bool
 ) -> Tuple[Point, Point]:
-    """Find a supporting bridge by checking every hull pair."""
+    """逐一檢查凸包點對，找出支撐橋接線。"""
 
     if not left_hull or not right_hull:
         raise ValueError("Both hulls need at least one site.")
@@ -209,8 +188,7 @@ def _find_common_tangent(
                 for point in all_points
             ]
 
-            # Screen y-coordinates grow downward.  Therefore points
-            # below an upper bridge have a positive cross product.
+            # 螢幕座標的 y 軸向下，因此上橋下方的點會得到正叉積。
             valid = (
                 all(value >= -EPS for value in side_values)
                 if upper
@@ -237,8 +215,7 @@ def _find_common_tangent(
     if not candidates:
         raise RuntimeError("Could not find a common hull tangent.")
 
-    # The distance tie-break chooses adjacent sites when all sites are
-    # collinear, instead of selecting a bridge across several sites.
+    # 若所有點共線，以距離決定相鄰點，避免橋接線跨過多個點。
     best = min(candidates)
 
     return best[-2], best[-1]
@@ -262,11 +239,12 @@ def perpendicular_bisector_line(
     p1: Point,
     p2: Point
 ) -> Tuple[float, float, float]:
-    """Return a, b, c for the bisector line ax + by = c."""
+    """回傳垂直平分線 ax + by = c 的係數 a、b、c。"""
 
     if same_point(p1, p2):
         raise ValueError("A bisector needs two different sites.")
 
+    # 展開兩點距離相等的式子，可得此直線形式。
     a = p2.x - p1.x
     b = p2.y - p1.y
     c = (
@@ -286,7 +264,7 @@ def _clip_infinite_line_to_box(
     minimum_y: float,
     maximum_y: float
 ) -> Optional[Segment]:
-    """Clip an infinite line to an axis-aligned rectangular box."""
+    """將無限延伸的直線裁切到軸對齊矩形範圍內。"""
 
     a, b, c = line
     intersections = []
@@ -324,7 +302,7 @@ def _clip_infinite_line_to_box(
     if len(unique) < 2:
         return None
 
-    # Corner intersections can produce more than two candidates.
+    # 直線經過角落時，可能會產生兩個以上的交點候選。
     best_pair = max(
         (
             (first, second)
@@ -340,7 +318,7 @@ def _clip_infinite_line_to_box(
 def clip_infinite_line_to_canvas(
     line: Tuple[float, float, float]
 ) -> Optional[Segment]:
-    """Clip an infinite line to the rectangular drawing canvas."""
+    """將無限延伸的直線裁切到矩形畫布範圍內。"""
 
     return _clip_infinite_line_to_box(
         line,
@@ -354,7 +332,7 @@ def clip_infinite_line_to_canvas(
 def clip_segment_to_canvas(
     segment: Segment
 ) -> Optional[Segment]:
-    """Clip a finite segment to the canvas with Liang-Barsky."""
+    """使用 Liang-Barsky 演算法將線段裁切到畫布範圍內。"""
 
     x0 = segment.start.x
     y0 = segment.start.y
@@ -408,7 +386,7 @@ def _bisector_direction(
     left_site: Point,
     right_site: Point
 ) -> Tuple[float, float]:
-    """Orient a bisector so the left generator stays on its left side."""
+    """調整平分線方向，讓左側生成點維持在線的左側。"""
 
     a, b, _ = perpendicular_bisector_line(left_site, right_site)
     dx = -b
@@ -437,7 +415,7 @@ def _ray_segment_intersection(
     start: Point,
     end: Point
 ):
-    """Return (point, ray_parameter) for a forward ray hit."""
+    """射線向前相交時，回傳交點與射線參數。"""
 
     rx, ry = direction
     sx = end.x - start.x
@@ -483,7 +461,7 @@ def _other_generator(
 def diagram_voronoi_edges(
     diagram: Diagram
 ) -> List[VoronoiEdge]:
-    """Return generator-aware edges, deriving them from cells if needed."""
+    """回傳帶有生成點資訊的邊；必要時由區域多邊形推導。"""
 
     if diagram.voronoi_edges is not None:
         return list(diagram.voronoi_edges)
@@ -545,7 +523,7 @@ def trace_hyperplane(
     upper_tangent: Tuple[Point, Point],
     lower_tangent: Tuple[Point, Point]
 ) -> List[VoronoiEdge]:
-    """Trace the piecewise-linear separator from upper to lower bridge."""
+    """從上橋追蹤到下橋，取得由多段線組成的分界線。"""
 
     left_edges = diagram_voronoi_edges(left_diagram)
     right_edges = diagram_voronoi_edges(right_diagram)
@@ -595,7 +573,7 @@ def trace_hyperplane(
         )
 
         if exit_hit is None:
-            # At the initial boundary the forward endpoint is line_end.
+            # 起始位置在邊界上時，前方端點就是 line_end。
             exit_point = line_end
             exit_parameter = distance(current_point, line_end)
         else:
@@ -629,8 +607,7 @@ def trace_hyperplane(
                 if next_site is None:
                     continue
 
-                # Ignore only the edge used at the immediately previous
-                # vertex.  It may be crossed again later in the chain.
+                # 只略過前一個交點用過的邊；追蹤後續路徑時仍可能再次相交。
                 if (side, edge_index) in previous_hits:
                     continue
 
@@ -681,8 +658,8 @@ def trace_hyperplane(
                 )
             )
 
-        # The merge hyperplane is piecewise linear.  A hit on a child
-        # Voronoi edge replaces that child's active generator.
+        # 分界線是由多段直線組成；遇到子圖的 Voronoi 邊時，
+        # 就切換該側目前使用的生成點。
         current_hits = set()
 
         for side in ("left", "right"):
@@ -725,7 +702,7 @@ def _segment_intersection_parameter(
     second_start: Point,
     second_end: Point
 ):
-    """Return the parameter on the first segment at an intersection."""
+    """相交時回傳交點在第一條線段上的參數。"""
 
     rx = first_end.x - first_start.x
     ry = first_end.y - first_start.y
@@ -756,7 +733,7 @@ def _trim_diagram_edges(
     keep_left_side: bool,
     opposing_sites: Optional[List[Point]] = None
 ) -> List[VoronoiEdge]:
-    """Split child edges at HP crossings and keep their valid side."""
+    """在與分界線的交點切開子圖邊，並保留有效的一側。"""
 
     if not hyperplane:
         return diagram_voronoi_edges(diagram)
@@ -791,8 +768,8 @@ def _trim_diagram_edges(
             parameters,
             parameters[1:]
         ):
-            # Parameters can be extremely close on the large internal
-            # box while still representing a long visible edge.
+            # 在較大的內部範圍中，參數可能非常接近，
+            # 但對應到畫布上的線段仍可能很長。
             if end_parameter <= start_parameter:
                 continue
 
@@ -812,9 +789,8 @@ def _trim_diagram_edges(
             )
             generator_distance = distance(midpoint, edge.site1)
 
-            # HP intersections divide the old edge into candidate
-            # pieces.  Keep only a piece whose child generators remain
-            # no farther than every generator across the separator.
+            # 分界線交點會把原邊切成數段；只保留子圖生成點
+            # 不比分界線另一側生成點更遠的部分。
             keep = all(
                 generator_distance
                 <= distance(midpoint, site) + 1e-5
@@ -839,7 +815,7 @@ def trim_left_diagram(
     hyperplane: List[VoronoiEdge],
     opposing_sites: Optional[List[Point]] = None
 ) -> List[VoronoiEdge]:
-    # Remove portions of the left VD on the right side of HP.
+    # 移除左側 Voronoi 圖中位於分界線右側的部分。
     return _trim_diagram_edges(
         diagram,
         hyperplane,
@@ -853,7 +829,7 @@ def trim_right_diagram(
     hyperplane: List[VoronoiEdge],
     opposing_sites: Optional[List[Point]] = None
 ) -> List[VoronoiEdge]:
-    # Remove portions of the right VD on the left side of HP.
+    # 移除右側 Voronoi 圖中位於分界線左側的部分。
     return _trim_diagram_edges(
         diagram,
         hyperplane,
@@ -869,7 +845,7 @@ def combine_merged_diagram(
     hyperplane: List[VoronoiEdge],
     trimmed_right: List[VoronoiEdge]
 ) -> Diagram:
-    """Combine trimmed child edges and HP without duplicate segments."""
+    """合併裁切後的子圖邊與分界線，並去除重複線段。"""
 
     combined = {}
 
@@ -897,8 +873,7 @@ def combine_merged_diagram(
             set(left.sites + right.sites),
             key=lambda point: (point.x, point.y)
         ),
-        # Merged diagrams are represented by their generator-aware
-        # edges; child cell polygons are not recomputed during merge.
+        # 合併後以保留生成點資訊的邊表示，不重新計算子圖的區域多邊形。
         cells={},
         voronoi_edges=result_edges
     )
@@ -908,11 +883,11 @@ def merge_diagrams_with_debug(
     left: Diagram,
     right: Diagram
 ) -> Tuple[Diagram, List[VoronoiEdge]]:
-    # Step 1 of the textbook merge: compute both convex hulls.
+    # 合併第一步：分別計算左右兩側的凸包。
     left_hull = convex_hull(left.sites)
     right_hull = convex_hull(right.sites)
 
-    # The common tangents select the first and last active pairs.
+    # 共切線決定分界線起始與結束時使用的生成點組合。
     upper_tangent = find_upper_tangent(left_hull, right_hull)
     lower_tangent = find_lower_tangent(left_hull, right_hull)
 
@@ -942,8 +917,8 @@ def merge_diagrams_with_debug(
         trimmed_right
     )
 
-    # Return the exact HP consumed by trimming and combination so
-    # Step-by-Step can display it without tracing a second time.
+    # 回傳實際用於裁切與合併的分界線，供逐步模式直接顯示，
+    # 避免再次追蹤計算。
     return merged, hyperplane
 
 
@@ -955,10 +930,6 @@ def merge_diagrams(
 
     return merged
 
-
-# ============================================================
-# Divide-and-Conquer recursion
-# ============================================================
 
 def divide_and_conquer(
     points: List[Point],
@@ -972,12 +943,11 @@ def divide_and_conquer(
 
     n = len(points)
 
-    # Base case
+    # 遞迴終止條件
     if n == 1:
         return make_single_site_diagram(points[0])
 
-    # For odd-sized inputs, assign the extra site to the left side.
-    # This makes 3 sites split as [P1, P2] | [P3].
+    # 點數為奇數時，多出的點分到左側；例如 3 點會分成 [P1, P2] | [P3]。
     mid = (n + 1) // 2
 
     left_points = points[:mid]
@@ -1010,9 +980,7 @@ def divide_and_conquer(
 
 
 def compute_voronoi(points: List[Point]):
-    """
-    Remove duplicate points and run D&C.
-    """
+    """移除重複點後執行分治演算法。"""
 
     unique = []
 
@@ -1049,7 +1017,7 @@ def compute_voronoi(points: List[Point]):
 def build_step_events(
     points: List[Point]
 ) -> Tuple[Optional[Diagram], List[StepEvent]]:
-    """Build playback events in the algorithm's recursive order."""
+    """依照演算法的遞迴順序建立逐步播放事件。"""
 
     unique = []
     seen = set()
@@ -1076,7 +1044,7 @@ def build_step_events(
     def solve_recursive(
         recursive_points: List[Point]
     ) -> Diagram:
-        """Mirror D&C and record one event per button press."""
+        """依照分治流程遞迴，並記錄每次按鈕操作的事件。"""
 
         recursive_points = sorted(
             recursive_points,
@@ -1086,7 +1054,7 @@ def build_step_events(
         if len(recursive_points) == 1:
             point = recursive_points[0]
 
-            # A site appears when recursion reaches its leaf.
+            # 遞迴到葉節點時，才顯示該生成點。
             events.append(
                 StepEvent(
                     kind="SHOW_POINT",
@@ -1096,8 +1064,7 @@ def build_step_events(
 
             return make_single_site_diagram(point)
 
-        # Step-by-Step must use the same split rule as the real
-        # Divide-and-Conquer algorithm: the extra site goes left.
+        # 逐步模式必須使用與分治演算法相同的切分規則：多出的點放左側。
         mid = (len(recursive_points) + 1) // 2
 
         left = solve_recursive(
@@ -1113,8 +1080,8 @@ def build_step_events(
         )
 
         if len(recursive_points) == 2:
-            # A 2-point base case has three visible actions:
-            # show P1, show P2, then draw their bisector.
+            # 兩點的基本情況分成三個畫面動作：
+            # 顯示 P1、顯示 P2，最後畫出兩點的平分線。
             events.append(
                 StepEvent(
                     kind="SOLVE_PAIR",
@@ -1122,7 +1089,7 @@ def build_step_events(
                 )
             )
         else:
-            # Pause on both sides before every higher-level merge.
+            # 每次較高層級的合併前，都先停下來顯示左右子圖。
             events.append(
                 StepEvent(
                     kind="BEFORE_MERGE",
@@ -1146,10 +1113,6 @@ def build_step_events(
 
     return result, events
 
-
-# ============================================================
-# Convert Voronoi cells into edges
-# ============================================================
 
 def is_canvas_border_segment(
     a: Point,
@@ -1224,8 +1187,8 @@ def diagram_edges(
 
     edges = {}
 
-    # Textbook-merged diagrams already store their trimmed,
-    # generator-aware edges.  GUI and output still receive Segment.
+    # 分治合併後的圖已儲存裁切過且帶有生成點資訊的邊；
+    # 傳給畫面與輸出時仍轉成一般線段。
     if diagram.voronoi_edges is not None:
         for edge in diagram.voronoi_edges:
             clipped = clip_segment_to_canvas(
@@ -1266,7 +1229,7 @@ def diagram_edges(
             if distance(a, b) < EPS:
                 continue
 
-            # Canvas boundary is not a Voronoi edge
+            # 畫布邊界不屬於 Voronoi 邊。
             if is_canvas_border_segment(a, b):
                 continue
 
@@ -1290,14 +1253,11 @@ def diagram_edges(
     return result
 
 
-# ============================================================
-# Input parser
-# ============================================================
-
 def read_test_file(path: str) -> List[List[Point]]:
 
     tokens = []
 
+    # 先移除註解，再切分測試資料中的欄位。
     with open(
         path,
         "r",
@@ -1311,7 +1271,7 @@ def read_test_file(path: str) -> List[List[Point]]:
             if not line:
                 continue
 
-            # Remove comments
+            # 移除註解
             if "#" in line:
                 line = line.split("#", 1)[0].strip()
 
@@ -1357,12 +1317,8 @@ def read_test_file(path: str) -> List[List[Point]]:
     return datasets
 
 
-# ============================================================
-# Result file I/O
-# ============================================================
-
 def clean_output_number(value: float):
-
+    # 整數座標直接輸出，其餘數值則四捨五入後輸出。
     rounded = round(value)
 
     if abs(value - rounded) < 1e-5:
@@ -1393,10 +1349,6 @@ def save_result_file(
         encoding="utf-8"
     ) as f:
 
-        # --------------------------------
-        # P
-        # --------------------------------
-
         for p in unique_points:
 
             x = clean_output_number(p.x)
@@ -1405,10 +1357,6 @@ def save_result_file(
             f.write(
                 f"P {x} {y}\n"
             )
-
-        # --------------------------------
-        # E
-        # --------------------------------
 
         output_edges = []
 
@@ -1495,10 +1443,6 @@ def read_result_file(path: str):
     return points, edges
 
 
-# ============================================================
-# Canvas widget
-# ============================================================
-
 class VoronoiCanvas(QWidget):
 
     points_changed = pyqtSignal()
@@ -1519,8 +1463,7 @@ class VoronoiCanvas(QWidget):
 
         self.final_edges: List[Segment] = []
 
-        # Step mode keeps its visible points and completed sub-diagrams
-        # separate from the original input and the normal Run result.
+        # 逐步模式的顯示點與已完成子圖，和原始輸入及一般執行結果分開保存。
         self.step_display_points: Optional[List[Point]] = None
         self.completed_step_edges: List[Segment] = []
 
@@ -1529,10 +1472,6 @@ class VoronoiCanvas(QWidget):
         self.hyperplane_edges: List[Segment] = []
 
         self.result_file_mode = False
-
-    # --------------------------------------------------------
-    # Mouse input
-    # --------------------------------------------------------
 
     def mousePressEvent(self, event):
 
@@ -1549,7 +1488,7 @@ class VoronoiCanvas(QWidget):
             position.y()
         )
 
-        # Avoid duplicates
+        # 避免加入重複點
         for p in self.points:
 
             if distance(p, point) < 2:
@@ -1568,26 +1507,18 @@ class VoronoiCanvas(QWidget):
 
         self.update()
 
-    # --------------------------------------------------------
-    # Drawing
-    # --------------------------------------------------------
-
     def paintEvent(self, event):
 
         painter = QPainter(self)
 
         painter.fillRect(
-                self.rect(),
-                QColor(255, 255, 255)
-            )
+            self.rect(),
+            QColor(255, 255, 255)
+        )
 
         painter.setRenderHint(
             QPainter.RenderHint.Antialiasing
         )
-
-        # --------------------------------
-        # Border
-        # --------------------------------
 
         painter.setPen(
             QPen(
@@ -1603,10 +1534,7 @@ class VoronoiCanvas(QWidget):
             CANVAS_HEIGHT - 1
         )
 
-        # --------------------------------
-        # COMPLETED recursive diagrams
-        # --------------------------------
-
+        # 先畫已完成的邊，讓目前正在合併的部分更清楚。
         painter.setPen(
             QPen(
                 QColor(20, 20, 20),
@@ -1626,10 +1554,6 @@ class VoronoiCanvas(QWidget):
                     edge.end.y
                 )
             )
-
-        # --------------------------------
-        # LEFT diagram
-        # --------------------------------
 
         painter.setPen(
             QPen(
@@ -1651,10 +1575,6 @@ class VoronoiCanvas(QWidget):
                 )
             )
 
-        # --------------------------------
-        # RIGHT diagram
-        # --------------------------------
-
         painter.setPen(
             QPen(
                 QColor(220, 50, 50),
@@ -1674,10 +1594,6 @@ class VoronoiCanvas(QWidget):
                     edge.end.y
                 )
             )
-
-        # --------------------------------
-        # MERGE HYPERPLANE
-        # --------------------------------
 
         painter.setPen(
             QPen(
@@ -1699,10 +1615,6 @@ class VoronoiCanvas(QWidget):
                 )
             )
 
-        # --------------------------------
-        # FINAL diagram
-        # --------------------------------
-
         painter.setPen(
             QPen(
                 QColor(20, 20, 20),
@@ -1722,10 +1634,6 @@ class VoronoiCanvas(QWidget):
                     edge.end.y
                 )
             )
-
-        # --------------------------------
-        # Input points
-        # --------------------------------
 
         painter.setPen(
             QPen(
@@ -1773,10 +1681,6 @@ class VoronoiCanvas(QWidget):
         self.update()
 
 
-# ============================================================
-# Main window
-# ============================================================
-
 class MainWindow(QMainWindow):
 
     def __init__(self):
@@ -1796,13 +1700,10 @@ class MainWindow(QMainWindow):
 
         self.steps: List[MergeStep] = []
 
+        # 將最終結果與逐步播放狀態分開保存。
         self.step_events: List[StepEvent] = []
         self.event_index = 0
         self.completed_step_diagrams: Dict[frozenset, Diagram] = {}
-
-        # ====================================================
-        # Buttons
-        # ====================================================
 
         self.load_input_button = QPushButton(
             "Load Input"
@@ -1832,17 +1733,9 @@ class MainWindow(QMainWindow):
             "Clear"
         )
 
-        # ====================================================
-        # Status
-        # ====================================================
-
         self.status_label = QLabel(
             "Click canvas to add points."
         )
-
-        # ====================================================
-        # Events
-        # ====================================================
 
         self.load_input_button.clicked.connect(
             self.load_input
@@ -1875,10 +1768,6 @@ class MainWindow(QMainWindow):
         self.canvas.points_changed.connect(
             self.input_points_changed
         )
-
-        # ====================================================
-        # Layout
-        # ====================================================
 
         button_layout = QHBoxLayout()
 
@@ -1934,15 +1823,12 @@ class MainWindow(QMainWindow):
             container
         )
 
-    # ========================================================
-    # Algorithm preparation
-    # ========================================================
-
     def prepare_algorithm(self):
 
         if not self.canvas.points:
             return False
 
+        # 同時準備最終圖形與逐步播放事件。
         diagram, steps = compute_voronoi(
             self.canvas.points
         )
@@ -1966,7 +1852,7 @@ class MainWindow(QMainWindow):
         return True
 
     def reset_step_playback(self):
-        """Return the canvas to normal point display and forget playback."""
+        """將畫布恢復為一般點位顯示，並清除播放狀態。"""
 
         self.step_events = []
         self.event_index = 0
@@ -1982,7 +1868,7 @@ class MainWindow(QMainWindow):
         self,
         excluded_diagrams=None
     ):
-        """Combine completed roots without drawing duplicate segments."""
+        """合併已完成的子圖，避免重複繪製線段。"""
 
         excluded_keys = {
             frozenset(diagram.sites)
@@ -2003,7 +1889,7 @@ class MainWindow(QMainWindow):
         )
 
     def input_points_changed(self):
-        """A mouse-added point invalidates all computed and step state."""
+        """新增點後，清除所有計算結果與逐步播放狀態。"""
 
         self.current_diagram = None
         self.steps = []
@@ -2012,10 +1898,6 @@ class MainWindow(QMainWindow):
         self.status_label.setText(
             f"Point added. {len(self.canvas.points)} input point(s)."
         )
-
-    # ========================================================
-    # Run
-    # ========================================================
 
     def run_algorithm(self):
 
@@ -2052,10 +1934,6 @@ class MainWindow(QMainWindow):
             f"{len(self.canvas.final_edges)} Voronoi edges."
         )
 
-    # ========================================================
-    # Step by Step
-    # ========================================================
-
     def step_algorithm(self):
 
         if not self.canvas.points:
@@ -2068,8 +1946,7 @@ class MainWindow(QMainWindow):
 
             return
 
-        # Step-by-Step follows the same recursive order as the
-        # Divide-and-Conquer algorithm.
+        # 逐步播放順序與分治演算法的遞迴順序一致。
         if not self.step_events and self.event_index == 0:
 
             if not self.prepare_algorithm():
@@ -2126,8 +2003,7 @@ class MainWindow(QMainWindow):
             and event.left is not None
             and event.right is not None
         ):
-            # Child diagrams are temporarily colored instead of also
-            # being duplicated in black.
+            # 子圖會暫時以不同顏色顯示，不再重複畫成黑色。
             self.refresh_completed_step_edges(
                 [event.left, event.right]
             )
@@ -2135,8 +2011,7 @@ class MainWindow(QMainWindow):
             self.canvas.right_edges = diagram_edges(event.right)
             self.canvas.hyperplane_edges = []
 
-            # These are clipped Segment views of the exact HP that was
-            # already used to build event.merged.
+            # 這些線段是已用來建立 event.merged 的分界線裁切結果。
             for edge in event.hyperplane or []:
                 visible = clip_segment_to_canvas(
                     Segment(edge.start, edge.end)
@@ -2161,7 +2036,7 @@ class MainWindow(QMainWindow):
             self.canvas.right_edges = []
             self.canvas.hyperplane_edges = []
 
-            # Replace both completed child roots with their merged root.
+            # 以合併後的子圖取代左右兩個已完成的子圖。
             self.completed_step_diagrams.pop(
                 frozenset(event.left.sites),
                 None
@@ -2180,10 +2055,6 @@ class MainWindow(QMainWindow):
             )
 
         self.canvas.update()
-
-    # ========================================================
-    # Load official input file
-    # ========================================================
 
     def load_input(self):
 
@@ -2284,10 +2155,6 @@ class MainWindow(QMainWindow):
             self.dataset_index
         )
 
-    # ========================================================
-    # Save result
-    # ========================================================
-
     def save_output(self):
 
         if self.current_diagram is None:
@@ -2331,10 +2198,6 @@ class MainWindow(QMainWindow):
         self.status_label.setText(
             f"Output saved: {path}"
         )
-
-    # ========================================================
-    # Load previously generated output
-    # ========================================================
 
     def load_output(self):
 
@@ -2384,10 +2247,6 @@ class MainWindow(QMainWindow):
             f"{len(edges)} edge(s)."
         )
 
-    # ========================================================
-    # Clear
-    # ========================================================
-
     def clear(self):
 
         self.canvas.clear_all()
@@ -2404,10 +2263,6 @@ class MainWindow(QMainWindow):
             "Canvas cleared."
         )
 
-
-# ============================================================
-# Main
-# ============================================================
 
 def main():
 
