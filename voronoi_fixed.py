@@ -77,27 +77,34 @@ class MergeStep:
 
 @dataclass
 class StepEvent:
-    """保存一次逐步播放要顯示的資料；未使用的欄位為 None。
+    """
+    保存一次 Step-by-Step 所需的顯示資料。
 
-    kind 決定事件種類；point 是單點事件的點；left、right、merged
-    是合併相關子圖；hyperplane 是本次合併求出的分界邊；
-    left_points、right_points 是分割後的左右點集。
+    根據 kind 決定目前要顯示什麼內容，
+    該事件不需要使用的欄位維持 None。
     """
-    
-    kind: str # 目前要執行的動作
-    """
-    DIVIDE(顯示左右點集)、
-    SHOW_POINT(單點 base case)、
-    BEFORE_MERGE(顯示未修剪子圖)、
-    SHOW_HP(加上綠色分界線）、
-    AFTER_MERGE(顯示完成的子圖)
-    """
-    point: Optional[Point] = None # 目前處理的單點
-    left: Optional[Diagram] = None # 左子圖
-    right: Optional[Diagram] = None # 右子圖
-    merged: Optional[Diagram] = None # 合併完成的子圖
 
-    # 合併時產生的分界線
+    # 目前的事件種類
+    kind: str
+    """
+    DIVIDE：顯示分割後的左右點集。
+    SHOW_POINT：顯示目前處理的單點。
+    BEFORE_MERGE：顯示合併前的左右子圖。
+    SHOW_HP：顯示計算完成的 Hyperplane。
+    AFTER_MERGE：顯示修剪及合併後的子圖。
+    """
+
+    # 單點 Base Case 使用
+    point: Optional[Point] = None
+
+    # 合併前的左右子圖
+    left: Optional[Diagram] = None
+    right: Optional[Diagram] = None
+
+    # 合併完成的新子圖
+    merged: Optional[Diagram] = None
+
+    # 本次合併所產生的分界線
     hyperplane: Optional[List[VoronoiEdge]] = None
 
     # Divide 後的左右點集，用於顏色區分
@@ -106,191 +113,338 @@ class StepEvent:
 
 
 def distance(a, b):
-    """計算兩個點 a、b 的歐氏距離，回傳非負浮點數"""
+    """計算兩個點之間的歐氏距離。"""
+
+    # sqrt((ax-bx)^2 + (ay-by)^2)
     return math.hypot(a.x - b.x, a.y - b.y)
 
 
 def almost_equal(a, b):
-    """比較兩個數值是否相差小於 EPS, 回傳布林值"""
+    """判斷兩個數值是否近似相等。"""
+
+    # 差距小於容許誤差 EPS，就視為相等
     return abs(a - b) < EPS
 
 
 def same_point(a, b):
-    """比較兩點的 x、y 座標是否都近似相等，回傳布林值。"""
+    """判斷兩個點的座標是否近似相等。"""
+
+    # x 和 y 座標都必須在容許誤差範圍內
     return almost_equal(a.x, b.x) and almost_equal(a.y, b.y)
 
 
+# 快取最多 8192 筆座標轉換結果，避免同一個點重複轉換
 @lru_cache(maxsize=8192)
 def _xy(p):
-    """把點座標轉成 Fraction，回傳精確的 (x,y) 供幾何比較。
-
-    從 float 的十進位字串轉換，可精確表示該字串對應的數值；
-    避免後續叉積、交點等判斷再累積二進位浮點誤差。
-    快取可省去同一點的重複轉換。以下複雜度以算術操作次數計，
-    不另計有理數分子、分母變長後的位元運算成本。
     """
+    將浮點數座標轉換為 Fraction（有理數），
+    避免後續幾何計算累積浮點數誤差。
+    """
+
+    # 先轉成十進位字串，再轉成精確的分數
     return Fraction(str(p.x)), Fraction(str(p.y))
 
 
 def cross(o, a, b):
-    """回傳 OA 與 OB 的叉積，用正負號判斷三點轉向；O(1)。
-
-    公式為 (ax-ox)(by-oy)-(ay-oy)(bx-ox)。正值是數學座標的左轉，
-    負值是右轉，零值是共線；畫布 y 朝下，視覺上的轉向會相反。
     """
+    計算向量 OA 與 OB 的外積，用來判斷三點的轉向。
+
+    畫布座標（y 軸向下）：
+        正值：右轉
+        負值：左轉
+        零值：三點共線
+
+    Time Complexity：O(1)。
+    """
+
+    # 取得三個點的精確座標
     ox, oy = _xy(o)
     ax, ay = _xy(a)
     bx, by = _xy(b)
 
+    # OA = (ax-ox, ay-oy)
+    # OB = (bx-ox, by-oy)
+    # 計算兩個向量的外積
     return (ax-ox)*(by-oy) - (ay-oy)*(bx-ox)
 
 
 def _chain(sorted_points, keep_collinear=False):
-    """把已排序的點掃成單側凸包鏈，回傳鏈上的點；O(k)。
-
-    chain 當作堆疊。加入新點前，若最後三點沒有形成需要的轉向，
-    中間點就不在這一側的外邊界，必須 pop；每點最多進出一次。
-    keep_collinear 為 True 時讓共線點留在鏈上，供切線找相鄰站點。
     """
+    使用 Stack 建立單側凸包鏈。
+
+    sorted_points：已排序的點。
+    keep_collinear：是否保留共線點。
+
+    每個點最多進入與離開 Stack 一次，
+    Time Complexity：O(k)，k 為輸入點數。
+    """
+
+    # 使用 List 作為 Stack，保存目前的凸包頂點
     chain = []
+
     for p in sorted_points:
+
+        # 至少需要兩個舊點與一個新點，才能判斷轉向
         while len(chain) >= 2:
+
+            # 使用外積判斷最後兩個點與新點的轉向
             turn = cross(chain[-2], chain[-1], p)
+
+            # 符合凸包所需的轉向，保留原本的點
+            # 若允許共線，也保留外積等於 0 的情況
             if turn > 0 or (keep_collinear and turn == 0):
                 break
+
+            # 不符合凸包所需的轉向，移除中間點
             chain.pop()
+
+        # 將新點加入凸包鏈
         chain.append(p)
+
     return chain
 
 
 def convex_hull(sorted_points):
-    """輸入已依 (x,y) 排序的點，回傳依序繞行的凸包頂點。
-
-    正向與反向各建一側凸包鏈，去掉接合處重複端點後串起來。
-    每次掃描 O(n)，故已排序時 O(n)；若從未排序資料開始，
-    排序還要 O(n log n)。
     """
+    使用 Monotone Chain Algorithm 建立凸包。
+
+    輸入：已按照 (x, y) 排序的生成點。
+    回傳：依照凸包邊界順序排列的頂點。
+
+    已排序時，Time Complexity：O(n)。
+    """
+
+    # 只有一個或兩個點時，所有點都屬於凸包
     if len(sorted_points) <= 2:
         return list(sorted_points)
+
+    # 從左往右建立上凸包鏈
     upper = _chain(sorted_points)
+
+    # 從右往左建立下凸包鏈
     lower = _chain(reversed(sorted_points))
+
+    # 移除兩條凸包鏈接合處的重複端點，再合併成完整凸包
     return upper[:-1] + lower[:-1]
 
 
 def _common_tangents(left_sites, right_sites):
-    """輸入已排序的左右點集，回傳 (上切線站點對, 下切線站點對)。
+    """
+    找出左右兩組點集的上公切線與下公切線。
 
-    在聯集的兩側凸包鏈上找跨越左右集合的相鄰點；保留共線點，
-    才不會跳過中間站點。上切線啟動 HP，下切線作為終點。
-    已排序時，建鏈與找橋各掃一次，所以 O(n)。
+    上公切線：Hyperplane 的起始站點對。
+    下公切線：Hyperplane 的結束站點對。
+
+    回傳：(上切線站點對, 下切線站點對)。
+
+    已排序的情況下，Time Complexity：O(n)。
     """
 
+    # 合併已排序的左右點集，不需要重新排序
     sites = left_sites + right_sites
+
+    # 使用 set 快速判斷某個點是否屬於左側集合
     left_set = set(left_sites)
 
-    # 共線點需保留，HP 才能從相鄰站點對出發或結束。
+    # 建立聯集的上、下凸包鏈
+    # 保留共線點，避免跳過中間的生成點
     upper = _chain(sites, keep_collinear=True)
     lower = _chain(reversed(sites), keep_collinear=True)
 
     def bridge(chain):
-        # 依序找跨左右集合的第一條凸包鏈邊。
+        """找出凸包鏈上連接左右集合的相鄰點對。"""
+
+        # 依序取出凸包鏈上的相鄰點
         for a, b in zip(chain, chain[1:]):
+
+            # 若只有其中一個點屬於左集合，
+            # 代表這條邊連接了左右兩側
             if (a in left_set) != (b in left_set):
+
+                # 統一回傳順序為 (左側點, 右側點)
                 return (a, b) if a in left_set else (b, a)
+
         raise RuntimeError('No common tangent found')
+
+    # 分別找出上公切線與下公切線
     return bridge(upper), bridge(lower)
 
 def make_single_site_diagram(site):
-    """建立只有一個點的子圖，沒有分界線，凸包就是自己。"""
+    """
+    建立只有一個生成點的 Voronoi 子圖。
+    單點不需要分界線，凸包就是該點本身。
+    """
+
+    # Diagram(生成點列表, Voronoi 邊列表, 凸包頂點列表)
     return Diagram([site], [], [site])
 
-def _bisector(a, b):  # 兩站點決定一條垂直平分線。
-    """輸入站點 a、b，回傳平分線的中點 (mx,my) 與方向 (dx,dy)。
 
-    中點是 ((ax+bx)/2,(ay+by)/2)；方向取 (ay-by,bx-ax)，
-    與兩站點的連線垂直。線上任意位置為中點+t*方向；O(1)。
+def _bisector(a, b):
     """
+    計算兩個生成點的垂直平分線。
+
+    回傳：
+        mx, my：兩點的中點座標
+        dx, dy：垂直平分線的方向向量
+
+    Time Complexity：O(1)。
+    """
+
     ax, ay = _xy(a)
     bx, by = _xy(b)
+
+    # 前兩項為中點座標，後兩項為垂直方向向量
     return (ax+bx)/2, (ay+by)/2, ay-by, bx-ax
 
-def perpendicular_bisector_line(a, b):  # 供需要一般式的呼叫者使用。
-    """輸入兩站點，回傳垂直平分線 Ax+By=C 的 (A,B,C)；O(1)。"""
+
+def perpendicular_bisector_line(a, b):
+    """
+    將兩點的垂直平分線表示為一般式 Ax + By = C。
+    回傳係數 (A, B, C)。
+
+    Time Complexity：O(1)。
+    """
+
     ax, ay = _xy(a)
     bx, by = _xy(b)
+
+    # 根據兩點等距條件，計算直線方程式的係數
     return bx-ax, by-ay, (bx*bx+by*by-ax*ax-ay*ay)/2
 
-def _point_at(a, b, t):  # 沿站點對的平分線取點。
-    """輸入站點對與參數 t，回傳平分線上對應的 (x,y)；O(1)。"""
+
+def _point_at(a, b, t):
+    """
+    根據參數 t，取得垂直平分線上的指定位置。
+
+    Time Complexity：O(1)。
+    """
+
+    # 取得平分線的中點及方向向量
     mx, my, dx, dy = _bisector(a, b)
+
+    # 從中點沿著方向向量移動 t 倍的距離向量
     return mx+t*dx, my+t*dy
 
 
 def _restrict_interval(a, b, lo, hi, competitors):
-    """輸入既有邊的站點、參數區間及對側站點，回傳修剪後區間。
-
-    邊上任意 q(t) 到 a、b 等距；它還必須不比競爭點 s 更遠。
-    將 |q(t)-a|² <= |q(t)-s|² 展開，二次項會消掉，得到
-    slope*t <= bound。依 slope 正負縮小上界或提高下界；
-    slope 為零且條件不成立，或上下界相碰時，整條邊無效，回傳 None。
-    逐一比較 k 個競爭點，需 O(k) 次算術操作。
     """
+    根據其他競爭點，修剪目前 Voronoi 邊的有效範圍。
+
+    a、b：決定這條 Voronoi 邊的兩個生成點。
+    lo、hi：目前邊的參數下界與上界。
+    competitors：需要比較的競爭點。
+
+    如果整條邊都失效，回傳 None。
+    否則回傳修剪後的 (lo, hi)。
+
+    Time Complexity：O(k)，k 為競爭點數量。
+    """
+
+    # 取得垂直平分線的中點與方向向量
     mx, my, dx, dy = _bisector(a, b)
+
     ax, ay = _xy(a)
+
+    # 逐一檢查其他競爭點
     for s in competitors:
-        # a、b 已經決定這條邊，不必再次當作對側競爭點。
+
+        # a、b 已經決定這條邊，不需要再次比較
         if s == a or s == b:
             continue
 
         sx, sy = _xy(s)
+
+        # 從生成點 a 指向競爭點 s 的向量
         vx, vy = sx-ax, sy-ay
 
+        # 將距離限制轉換為 slope * t <= bound
         slope = 2*(vx*dx+vy*dy)
         bound = sx*sx+sy*sy-ax*ax-ay*ay-2*(vx*mx+vy*my)
 
+        # slope 為 0，代表整條線的判斷結果相同
         if slope == 0:
 
+            # 條件不成立，整條邊失效
             if bound < 0:
                 return None
+
         else:
+
+            # 計算有效區域與無效區域的分界位置
             t = bound/slope
+
             if slope > 0:
+
+                # t 必須小於等於分界值，因此縮小上界
                 hi = t if hi is None else min(hi, t)
+
             else:
+
+                # t 必須大於等於分界值，因此提高下界
                 lo = t if lo is None else max(lo, t)
+
+        # 上下界重疊或交錯，代表沒有有效的線段
         if lo is not None and hi is not None and lo >= hi:
             return None
+
+    # 回傳所有競爭點限制下的有效區間
     return lo, hi
 
 
 @dataclass(frozen=True)
-class _SweepEdge:  # 子圖邊在掃描座標中的表示。
-    """保存原邊 edge、v 的起訖 lo/hi，以及 u 對 v 的斜率與截距。"""
+class _SweepEdge:
+    """
+    保存 Voronoi 邊在掃描座標 (u, v) 中的資訊，
+    供 Hyperplane tracing 使用。
+    """
+
+    # 原本的 Voronoi 邊
     edge: VoronoiEdge
+
+    # 這條邊在掃描方向 v 上的有效範圍
     lo: Optional[Fraction]
     hi: Optional[Fraction]
+
+    # 掃描座標中的斜率與截距
     slope: Fraction
     intercept: Fraction
 
     def u_at(self, v):
-        """輸入掃描高度 v，回傳這條子圖邊在該高度的 u。"""
+        """給定掃描高度 v，計算這條邊對應的水平位置 u。"""
+
         return self.slope*v+self.intercept
 
 
-def _sweep_delta(sites):  # 決定掃描座標的傾斜量。
-    """輸入已排序站點，回傳正有理數 delta；掃描一次為 O(n)。
-
-    令 u=x+delta*y、v=y-delta*x。若相鄰點 x 增加而 y 減少，
-    delta 太大會讓後一點的 u 反而變小；程式以該對點的差距縮小
-    delta，讓已排序的不同站點依然有嚴格遞增的 u。
-    這只是改變座標軸，不改變 Voronoi 圖的幾何位置。
+def _sweep_delta(sites):
     """
+    計算掃描座標的傾斜量 delta。
+
+    透過座標轉換：
+        u = x + delta * y
+        v = y - delta * x
+
+    讓原本已排序的不同生成點，
+    在新的 u 座標中仍然保持嚴格遞增。
+
+    Time Complexity：O(n)。
+    """
+
+    # 初始化傾斜量
     delta = Fraction(1)
 
+    # 逐一比較排序後的相鄰生成點
     for a, b in zip(sites, sites[1:]):
+
         ax, ay = _xy(a); bx, by = _xy(b)
+
+        # 如果後一個點的 x 增加，但 y 減少，
+        # delta 過大可能使轉換後的 u 順序顛倒
         if bx > ax and by < ay:
+
+            # 限制 delta 的大小，確保轉換後仍維持原本順序
+            # 除以 2 是為了保留安全餘量，避免兩點的 u 相同
             delta = min(delta, (bx-ax)/(2*(ay-by)))
+
     return delta
 
 
