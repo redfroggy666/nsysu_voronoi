@@ -1209,7 +1209,7 @@ def read_test_file(path):
     讀取包含多組測資的輸入檔案。
 
     每組測資先讀取點數 n，再讀取 n 組座標。
-    遇到 0 時停止讀取。
+    遇到 0 時停止解析，忽略後面的資料。
 
     回傳所有測資，讓 GUI 可以透過 Next Dataset 逐筆切換。
     時間複雜度與檔案長度成正比。
@@ -1232,8 +1232,6 @@ def read_test_file(path):
 
         # 0 代表所有測資已結束
         if n == 0:
-            if i != len(tokens):
-                raise ValueError("Unexpected data after terminating 0.")
             break
 
         # 檢查點數與剩餘座標數量是否合法
