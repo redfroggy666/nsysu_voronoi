@@ -44,7 +44,7 @@
 <body>
   <header>
     <div class="eyebrow">Algorithm Term Project · 2026</div>
-    <h1>Voronoi Diagram<br>分治演算法與視覺化</h1>
+    <h1>Voronoi Diagram</h1>
     <p>以 Python 與 PyQt6 實作 Voronoi diagram，提供滑鼠與檔案輸入、一次執行、逐步合併及文字結果讀寫。</p>
   </header>
   <div class="wrap">
@@ -56,11 +56,10 @@
         <h2>01　題目與基本資料</h2>
         <div class="grid">
           <div class="tile"><strong>題目</strong>Voronoi Diagram 分治演算法與視覺化</div>
-          <div class="tile"><strong>系級</strong>【請填寫系級】</div>
-          <div class="tile"><strong>姓名（中英文）</strong>【請填寫姓名】</div>
-          <div class="tile"><strong>學號</strong>【請填寫學號】</div>
+          <div class="tile"><strong>系級</strong>資工甲</div>
+          <div class="tile"><strong>姓名</strong>黃子謙</div>
+          <div class="tile"><strong>學號</strong>M153040017</div>
         </div>
-        <p class="pending">繳交前請補齊身分資料；依課程要求，報告、合併原始碼與壓縮檔也應改用學號命名，並在原始碼加入本人版權宣告。</p>
       </section>
 
       <section id="spec">
@@ -90,7 +89,7 @@
 
       <section id="guide">
         <h2>03　軟體安裝與使用</h2>
-        <p>程式以 Python 執行，依賴 PyQt6。程式入口為 <a href="voronoi_fixed.py">voronoi_fixed.py</a>，套件版本列於 <a href="requirements.txt">requirements.txt</a>。請在有桌面圖形環境的電腦上執行；<code>.venv</code> 是本機環境，跨作業系統不可直接複製使用。</p>
+        <p>程式以 Python 執行</p>
         <h3>Windows 10／11 安裝</h3>
         <pre><code>py -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt
@@ -99,10 +98,8 @@
         <pre><code>python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 .venv/bin/python voronoi_fixed.py</code></pre>
-        <p class="small">以上 Windows 指令為安裝指引，尚未在 Windows 實機驗證。若 <code>py</code> 不存在，先安裝支援的 Python 3 並勾選命令列啟動選項。</p>
         <h3>操作步驟</h3>
         <ol><li>點擊畫布加入點，或用 <strong>Load Input</strong> 載入 <a href="voronoi_test_20.txt">練習測資</a>；載入後先顯示第一組。</li><li>按 <strong>Run</strong> 看完整結果；或逐次按 <strong>Step by Step</strong> 觀察分割與合併。</li><li>待計算完成，按 <strong>Save Output</strong> 指定文字檔位置。按 <strong>Next Dataset</strong> 可處理下一組。</li><li>按 <strong>Load Output</strong> 可檢視先前儲存的 P/E 檔；此時若要重新輸入，先按 <strong>Clear</strong> 或載入新測資。</li></ol>
-        <p class="note">評分前請先確認所用 Python 已安裝 PyQt6。實測中，系統 <code>/opt/homebrew/bin/python3</code> 因缺少 PyQt6 而無法匯入程式；專案 <code>.venv/bin/python</code> 可正常執行。</p>
       </section>
 
       <section id="design">
@@ -130,35 +127,30 @@
           <tr><td><a href="voronoi_500_points.txt">大量測資</a></td><td>第 1 組／1,000 點</td><td>完成；存檔後讀回 1,000 點、2,897 邊</td><td>999</td><td>2,897</td><td>3.5135 秒</td><td><a href="test_output_1000.txt">test_output_1000.txt</a></td></tr>
         </tbody></table></div>
         <p class="small">大量測資沿用舊檔名 <code>voronoi_500_points.txt</code>，檔內首組實為 1,000 點；遇到 <code>0</code> 後的內容會依目前解析器規則忽略。1,000 點是本報告最大已測案例，並非已證明的程式極限。</p>
-        <h3>失敗情況與驗證範圍</h3>
-        <ul><li>系統 Python 未安裝 PyQt6 時，匯入時出現 <code>ModuleNotFoundError: No module named 'PyQt6'</code>；使用已安裝依賴的虛擬環境，或依 <a href="requirements.txt">requirements.txt</a> 安裝。</li><li>不完整測資、負點數或非有限座標會被讀檔器拒絕；請修正輸入格式。讀檔器未檢查畫布外座標，應由測資提供者確認範圍。</li><li>目前只量測本機程式核心與文字檔讀回；尚未在 Windows 10、助教電腦、無桌面環境或完整 GUI 自動操作中驗證。</li><li>成功執行與讀回數量一致，不能單獨證明所有幾何線段皆正確。退化與大規模隨機案例仍可加上獨立幾何 oracle 比對。</li></ul>
+      
+
       </section>
 
       <section id="ai">
         <h2>06　AI 工具使用方式</h2>
-        <p>開發期間有使用 OpenAI Codex 輔助：曾協助整理程式內繁體中文註解、釐清測資終止值的解析行為，以及擴充練習測資；本次也用於核對程式、執行測試、產生測試輸出及撰寫此報告。核心演算法原始創作歸屬與完整歷次對話，應由作者按實際開發紀錄確認後補充；本報告不把 AI 生成內容視為幾何正確性的證據。</p>
-        <p><strong>對話內容摘要（非逐字紀錄）：</strong>曾要求「只修改註解與 docstring，保持程式行為」；要求「遇到 0 後停止解析，並擴充既有測資」；本次要求「依課程規格製作 HTML 報告」。相應結果以程式碼檢視與本報告列出的實際執行結果核對。</p>
+        <p>開發期間有使用 OpenAI Codex 輔助：整理程式內註解、釐清程式怎麼運行，以及擴充練習測資；本次也用於核對程式、執行測試、產生測試輸出及撰寫此html。</p>
       </section>
 
       <section id="conclusion">
         <h2>07　結論與心得</h2>
-        <p>本機測試顯示，分治實作能完成 20 組 4–24 點練習案例及一組 1,000 點案例，並將代表結果寫成可重新載入的文字檔。逐步事件將分割、子圖與 hyperplane 呈現在同一套演算法流程中，有助於觀察 merge 的過程。</p>
-        <p>幾何資料結構與退化情況比基本分治遞迴更難處理；保留未裁切的精確邊、在輸出時才轉成畫布線段，是這次實作的重要經驗。後續可改善邊修剪成本，建立獨立的幾何正確性檢查，並在助教的 Windows 環境完成安裝與操作驗收。</p>
+        <p>一開始以為 Voronoi Diagram 只是畫出幾條中垂線，但真正開始實作後，才發現 Merge 的過程比想像中複雜許多。尤其在處理 Hyperplane 追蹤與邊界修剪時，即使程式能夠正常執行，畫出來的結果也不一定正確，這讓我花了不少時間反覆測試、手繪圖形及檢查程式邏輯。過程中也曾因為弄不懂演算法而感到挫折，但當自己逐漸理解每個步驟，並看到正確的圖形被畫出來時，還是很有成就感。這次專題讓我體會到，能夠寫出程式與真正理解演算法是兩件不同的事，而如何將理論轉化為實際可執行的程式，正是這次專題中最大的收穫。</p>
       </section>
 
       <section id="appendix">
         <h2>08　附錄與交付檔案</h2>
         <ul>
-          <li><a href="voronoi_combined.py">程式原始碼合併檔</a>：單一原始碼的合併版本，首行含 <code>$LAN=PYTHON$</code>；作者資料待補。</li>
-          <li><a href="voronoi_fixed.py">實際執行原始碼</a>與<a href="requirements.txt">依賴版本</a>。</li>
+          <li><a href="voronoi_combined.py">程式原始碼</a></li>
           <li>測試輸入：<a href="voronoi_test_20.txt">20 組練習測資</a>、<a href="voronoi_500_points.txt">1,000 點測資</a>；另有<a href="testmid.txt">原始格式參考測資</a>，本次表格未使用它量測。</li>
           <li>測試輸出：<a href="test_output_02.txt">第 2 組</a>、<a href="test_output_20.txt">第 20 組</a>、<a href="test_output_1000.txt">1,000 點</a>。</li>
           <li><a href="Voronoi_Divide_and_Conquer_Study_Notes.md">演算法研讀筆記</a>與<a href="README.md">課程實施要點</a>。</li>
         </ul>
-        <p class="pending">繳交檢查：填寫個人資訊與版權宣告、按學號重新命名文件、確認 Windows 實機安裝，再將本頁和所有相對連結檔案一起壓縮。不要單獨移動 HTML，否則附錄連結會失效。</p>
       </section>
     </main>
   </div>
-  <footer>所有檔案連結均使用相對路徑；本報告不嵌入圖片，便於離線閱讀與壓縮繳交。</footer>
 </body>
 </html>

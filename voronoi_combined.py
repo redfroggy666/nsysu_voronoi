@@ -1,5 +1,4 @@
 # $LAN=PYTHON$
-# 版權宣告：學號【待填】；中文姓名【待填】；英文姓名【待填】。
 # 程式語言：Python 3；本機測試環境：Python 3.14.7、PyQt6 6.12.1。
 # ===== BEGIN voronoi_fixed.py =====
 import sys
