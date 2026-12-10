@@ -56,7 +56,7 @@
         <h2>01　題目與基本資料</h2>
         <div class="grid">
           <div class="tile"><strong>題目</strong>Voronoi Diagram 分治演算法與視覺化</div>
-          <div class="tile"><strong>系級</strong>資工甲</div>
+          <div class="tile"><strong>系級</strong>115資工甲</div>
           <div class="tile"><strong>姓名</strong>黃子謙</div>
           <div class="tile"><strong>學號</strong>M153040017</div>
         </div>
@@ -89,35 +89,144 @@
 
       <section id="guide">
         <h2>03　軟體安裝與使用</h2>
-        <p>程式以 Python 執行</p>
+        <p>本報告以 <a href="voronoi_combined.py">voronoi_combined.py</a> 為主要程式，使用 Python 與 PyQt6 執行；所需套件列於 <a href="requirements.txt">requirements.txt</a>。</p>
         <h3>Windows 10／11 安裝</h3>
         <pre><code>py -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt
-.venv\Scripts\python voronoi_fixed.py</code></pre>
+.venv\Scripts\python voronoi_combined.py</code></pre>
         <h3>macOS／Linux 安裝</h3>
         <pre><code>python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
-.venv/bin/python voronoi_fixed.py</code></pre>
+.venv/bin/python voronoi_combined.py</code></pre>
         <h3>操作步驟</h3>
         <ol><li>點擊畫布加入點，或用 <strong>Load Input</strong> 載入 <a href="voronoi_test_20.txt">練習測資</a>；載入後先顯示第一組。</li><li>按 <strong>Run</strong> 看完整結果；或逐次按 <strong>Step by Step</strong> 觀察分割與合併。</li><li>待計算完成，按 <strong>Save Output</strong> 指定文字檔位置。按 <strong>Next Dataset</strong> 可處理下一組。</li><li>按 <strong>Load Output</strong> 可檢視先前儲存的 P/E 檔；此時若要重新輸入，先按 <strong>Clear</strong> 或載入新測資。</li></ol>
       </section>
 
       <section id="design">
         <h2>04　程式設計與演算法</h2>
-        <p>程式將輸入點去重並依 <code>(x, y)</code> 排序，遞迴平分為左右點集。單點建立基本子圖；合併時先找上下公切線，追蹤分隔左右區域的 hyperplane，修剪原子圖邊，再結合成新圖。Run 與逐步模式共用同一個遞迴與合併邏輯；逐步模式透過產生器在各階段暫停。</p>
-        <div class="table-wrap"><table><thead><tr><th>資料結構</th><th>用途</th></tr></thead><tbody>
-          <tr><td><code>Point</code>、<code>Segment</code></td><td>輸入點與裁切後可畫的線段。</td></tr>
-          <tr><td><code>VoronoiEdge</code></td><td>記錄兩生成點及垂直平分線上的參數區間；區間端點為 <code>None</code> 時表示無限延伸。</td></tr>
-          <tr><td><code>Diagram</code></td><td>保存排序後的點、精確邊及凸包，作為遞迴子問題的結果。</td></tr>
-          <tr><td><code>MergeStep</code>、<code>StepEvent</code></td><td>保存合併結果與 GUI 逐步播放資訊。</td></tr>
+        <p>本節以 <a href="voronoi_combined.py">voronoi_combined.py</a> 的實際實作為依據，依照「輸入整理 → 遞迴分割 → 公切線 → 分界線追蹤 → 舊邊修剪 → 合併 → 顯示與輸出」說明。核心使用 divide-and-conquer；PyQt6 負責接收操作與繪圖，幾何計算函式則回傳資料結構，讓 Run 與逐步模式使用同一套演算法。</p>
+
+        <h3 id="design-overview">4.1　問題定義與程式分工</h3>
+        <p>對生成點集合 S 中的點 p，其 Voronoi cell 是所有滿足 <code>‖q − p‖² ≤ ‖q − s‖²（對所有 s ∈ S）</code> 的位置 q。兩個相鄰 cell 的邊必須同時滿足：到兩個生成點等距，而且沒有其他生成點更近。因此，中垂線只是候選直線，仍需限制有效範圍，才能成為真正的 Voronoi 邊。</p>
+        <div class="table-wrap"><table><thead><tr><th>層次</th><th>主要函式／類別</th><th>責任</th></tr></thead><tbody>
+          <tr><td>幾何基礎</td><td><code>_xy</code>、<code>cross</code>、<code>_bisector</code>、<code>_point_at</code></td><td>精確座標、轉向判斷、中垂線與參數點。</td></tr>
+          <tr><td>分治核心</td><td><code>compute_voronoi</code>、<code>_divide_events</code>、<code>_merge_stages</code></td><td>整理點集、遞迴求解與分階段合併。</td></tr>
+          <tr><td>合併幾何</td><td><code>_common_tangents</code>、<code>trace_hyperplane</code>、<code>_restrict_interval</code></td><td>決定起終站點對、追蹤分界線、修剪失效邊。</td></tr>
+          <tr><td>顯示與檔案</td><td><code>visible_edge</code>、<code>diagram_edges</code>、讀寫函式</td><td>畫布裁切、座標排序及文字格式轉換。</td></tr>
+          <tr><td>視窗控制</td><td><code>VoronoiCanvas</code>、<code>MainWindow</code></td><td>繪圖、滑鼠輸入、按鈕處理與逐步執行狀態。</td></tr>
         </tbody></table></div>
-        <p>幾何拓樸計算將座標轉為 <code>Fraction</code>，以精確有理數處理交點與比較；直到繪圖及輸出時才將邊裁切至 600 × 600 畫布。排序只在演算法入口做一次，遞迴切片維持順序；凸包採 monotone chain。這些是目前實作的設計選擇，並非已證明整體達到最優時間複雜度。</p>
-        <p>程式內的邊修剪可能需要把多條邊與多個競爭點比較，最壞成本可達二次；因此不能僅由分治形式推論整體為 <code>O(n log n)</code>。較大資料的記憶體與精確分數運算成本也需考慮。</p>
+
+        <h3 id="design-data">4.2　資料結構與邊的表示</h3>
+        <div class="table-wrap"><table><thead><tr><th>資料結構</th><th>欄位與用途</th></tr></thead><tbody>
+          <tr><td><code>Point</code></td><td>保存 <code>x, y</code>；使用不可變且可排序的 dataclass，能作為集合與字典鍵，排序依 x、再依 y。</td></tr>
+          <tr><td><code>Segment</code></td><td>以 <code>start, end</code> 保存畫布內的可見線段，供繪圖及結果檔讀回使用。</td></tr>
+          <tr><td><code>VoronoiEdge</code></td><td><code>site1, site2</code> 決定中垂線，<code>lo, hi</code> 決定有效參數區間。下界的 None 表示負無限，上界的 None 表示正無限；兩端皆無限為直線，單端無限為射線，兩端有限為線段。</td></tr>
+          <tr><td><code>Diagram</code></td><td><code>sites</code> 是已排序生成點，<code>voronoi_edges</code> 是未裁切的精確邊，<code>hull</code> 是凸包。這是每個遞迴子問題交給父層的結果。</td></tr>
+          <tr><td><code>_SweepEdge</code>、<code>_CellChains</code></td><td>把邊轉為掃描座標下的直線與區間；依生成點和左右側整理邊界鏈，並以 cursor 記錄掃描位置。</td></tr>
+          <tr><td><code>MergeStep</code></td><td>保存一次合併的左右子圖、合併後子圖及實際使用的 hyperplane。</td></tr>
+          <tr><td><code>StepEvent</code></td><td>以 <code>kind</code> 區分事件，只填入該事件需要的點、子圖或分界線資料，供視窗更新畫面。</td></tr>
+        </tbody></table></div>
+        <p>程式未建立完整的 half-edge／DCEL 結構，而是以「生成點對＋參數區間」保存邊，需要追蹤時再建立 cell 邊界鏈。這讓無限邊不必使用很大的假端點，也避免過早裁到畫布而遺失後續合併需要的幾何資訊。</p>
+
+        <h3 id="design-divide">4.3　前處理、分割與基本情況</h3>
+        <p><code>compute_voronoi</code> 先呼叫 <code>_sorted_unique</code>，用 <code>sorted(set(points))</code> 去除座標完全相同的點並依字典序排序。只在演算法入口排序一次，後續以連續切片維持順序；即使分割位置兩側具有相同 x，也能依 y 決定順序，不要求一定能畫出垂直分割線。</p>
+        <p><code>_divide_events</code> 在只有一點時建立 <code>Diagram([site], [], [site])</code>：整個平面屬於該點，因此沒有 Voronoi 邊。兩點與三點不另外寫特例，而是繼續拆成單點，再使用相同合併程序求解。空輸入由 <code>divide_and_conquer</code> 直接回傳 None。</p>
+        <pre><code>compute_voronoi(points):
+    P = 去重後依 (x, y) 排序
+    return Solve(P), 合併紀錄
+
+Solve(P):
+    若只有一點：發出 SHOW_POINT，回傳無邊的單點子圖
+    mid = (len(P) + 1) // 2
+    發出 DIVIDE（奇數時左側多一點）
+    L = Solve(P[:mid])
+    R = Solve(P[mid:])
+    發出 BEFORE_MERGE
+    upper, lower = 尋找上下公切線
+    HP = 由 upper 追蹤到 lower
+    發出 SHOW_HP
+    M = 修剪後的 L 邊 + HP + 修剪後的 R 邊
+    建立 M 的凸包，發出 AFTER_MERGE
+    保存 MergeStep，回傳 M</code></pre>
+        <p>遞迴順序是先完整處理左子樹，再處理右子樹，最後合併。因此有 n 個不同生成點時，共有 n 個單點基本情況及 n − 1 次合併。</p>
+
+        <h3 id="design-tangents">4.4　凸包與上下公切線</h3>
+        <p><code>_chain</code> 以 list 作為 stack，逐點加入已排序點，利用 <code>cross(o, a, b)</code> 判斷轉向；若末端三點不符合該凸包鏈的轉向，就移除中間點。每點最多進出 stack 一次。<code>convex_hull</code> 分別正向、反向掃描，再移除接合處重複端點，形成完整凸包。畫布的 y 軸向下，因此畫面上的轉向與一般直角座標慣例相反。</p>
+        <p><code>_common_tangents</code> 將左右已排序點集直接串接，重新建立聯集的上下鏈，而非沿既有凸包旋轉搜尋切線。此時設定 <code>keep_collinear=True</code> 保留共線點，再找鏈上第一組分屬左右集合的相鄰點。上鏈的跨集合點對是 HP 起始站點對，下鏈的跨集合點對是終止站點對；公切線本身不是要加入結果的 Voronoi 邊。</p>
+
+        <h3 id="design-exact">4.5　精確幾何與中垂線參數式</h3>
+        <p>對生成點 a、b，<code>_bisector</code> 取中點 m 與垂直方向 d，讓整條中垂線以單一參數表示：</p>
+        <pre><code>m = ((ax + bx)/2, (ay + by)/2)
+d = (ay − by, bx − ax)
+q(t) = m + t d，lo ≤ t ≤ hi</code></pre>
+        <p>核心透過 <code>_xy</code> 將座標轉成 <code>Fraction(str(p.x))</code> 與 <code>Fraction(str(p.y))</code>，交點、外積和區間比較都使用有理數運算；快取最多 8,192 個點的轉換結果。這裡的精確性是相對於已讀入數值的十進位字串：檔案先轉成 float，所以不能宣稱保留任意精度的原始文字座標。<code>EPS</code> 主要用於滑鼠輸入的近似重複判斷，不用來代替核心拓樸比較。</p>
+
+        <h3 id="design-sweep">4.6　掃描座標與 cell 邊界鏈</h3>
+        <p>直接沿原始 y 座標向下追蹤，在生成點 x 相同時可能遇到水平中垂線，不方便統一處理。程式以 <code>_sweep_delta</code> 選擇正有理數 δ，再做以下轉換：</p>
+        <pre><code>u = x + δy
+v = y − δx
+δ 起始為 1；對相鄰且 bx > ax、by &lt; ay 的點：
+    δ = min(δ, (bx − ax) / (2(ay − by)))</code></pre>
+        <p>這使已排序的不同生成點在 u 上仍嚴格遞增。轉換矩陣的兩軸正交且等長，所以等距關係不變。當邊的站點按左右順序儲存時，中垂線的 <code>dv = (bx − ax) + δ(by − ay) &gt; 0</code>，能以遞增 v 作為統一追蹤方向。<code>_sweep_line</code> 將它寫成 <code>u = slope × v + intercept</code>，並把原本 t 區間轉為 v 區間。</p>
+        <p><code>_CellChains</code> 把同一條邊同時登記為左生成點的右邊界、右生成點的左邊界，再以起點索引和端點相等關係串成鏈，不需要每次搜尋交點都重排全部邊。每個 cell 的左右鏈各有 cursor；<code>advance</code> 跳過已結束的區間，cursor 只前進。<code>active_edges</code> 因此對一個 cell 最多提供兩條當前候選邊。</p>
+
+        <h3 id="design-hp">4.7　Hyperplane 的追蹤與退化交點</h3>
+        <p>此處的 hyperplane（HP）是分隔左右點集最近區域的分段折線，不一定是一條直線。<code>trace_hyperplane</code> 從上公切線的站點對開始，維護目前站點對 <code>(a, b)</code>、掃描位置、當前段起點，以及已走過的站點對集合。</p>
+        <ol>
+          <li><strong>建立當前中垂線：</strong>計算 a、b 的掃描直線，將上一交點換成新邊的參數下界；最上方尚無交點時，下界為 None。</li>
+          <li><strong>限定搜尋區間：</strong>取得左右目前 cell 的邊界，合計最多四條候選邊；以候選邊最早的有限終點作為當前掃描區間終點。</li>
+          <li><strong>找下一交點：</strong>聯立 HP 與候選直線，得到 <code>v = (候選截距 − HP 截距) / (HP 斜率 − 候選斜率)</code>。只接受位於目前位置前方且不超出區間終點的交點，選最小 v。平行或重合直線不提供唯一交點，會跳過。</li>
+          <li><strong>保存一段並切換站點：</strong>將交點轉回參數上界，加入一條 <code>VoronoiEdge</code>。<code>tied_sites</code> 沿相鄰邊搜尋該頂點處所有等距生成點，<code>_outgoing_pair</code> 再用半平面分類與叉積選出下一站點對，避免共圓時只切換一點而選錯後續方向。</li>
+          <li><strong>前進或結束：</strong>區間內沒有交點但仍有有限終點時，只推進掃描位置，站點對維持不變。若已無有限終點，必須確認站點對等於下公切線，再加入上界為 None 的末段射線。</li>
+        </ol>
+        <p>因此 HP 的首尾可延伸至無限遠，中間各段以共同交點相接。程式用 visited 偵測站點對重複，也檢查邊界鏈是否斷裂、是否形成循環、平分線是否單調，以及是否確實抵達下公切線；不符合時拋出錯誤並由 GUI 顯示。這些檢查協助定位問題，但不等同於已證明所有退化輸入皆正確。</p>
+
+        <h3 id="design-trim">4.8　以距離不等式修剪舊邊並合併</h3>
+        <p>左右子圖各自正確，不代表其中每條邊在加入另一側生成點後仍然有效。對既有邊 q(t)，只需比較 a 與競爭點 s，因為 q(t) 原本就到 a、b 等距。將平方距離展開後，二次項消去：</p>
+        <pre><code>‖q(t) − a‖² ≤ ‖q(t) − s‖²
+2(s − a) · q(t) ≤ ‖s‖² − ‖a‖²
+slope × t ≤ bound
+
+slope = 2(s − a) · d
+bound = ‖s‖² − ‖a‖² − 2(s − a) · m</code></pre>
+        <p><code>_restrict_interval</code> 逐一套用限制：slope 為正時縮小 hi，為負時提高 lo；為零且 bound 小於零時整條邊失效，否則該競爭點不再縮小區間。只要 <code>lo ≥ hi</code> 就丟棄該邊，包括退化成單一點的零長度情況。</p>
+        <p><code>trim_left_diagram</code> 從 HP 收集出現過的右側站點作為競爭點，<code>trim_right_diagram</code> 則收集左側站點，兩者皆去重保留順序。也就是說，實作利用 HP 接觸到的對側生成點來縮小修剪比較集合，而不是逐邊與對側所有點比較。<code>combine_merged_diagram</code> 最後串接「修剪後左邊＋HP＋修剪後右邊」，串接排序點集並重建凸包，回傳上一層使用。</p>
+
+        <h3 id="design-playback">4.9　Run 與 Step by Step 的共用流程</h3>
+        <p><code>_divide_events</code> 與 <code>_merge_stages</code> 是產生器，藉由 <code>yield</code> 在事件發生處暫停；<code>yield from</code> 把子問題事件逐一向外傳遞。Run 經 <code>_finish</code> 消耗所有事件並取得最後回傳值；逐步模式則保存 iterator，每次按鈕只呼叫一次 <code>next()</code>，不是先算好完整結果再播放。</p>
+        <div class="table-wrap"><table><thead><tr><th>事件</th><th>暫停位置與畫面</th></tr></thead><tbody>
+          <tr><td><code>DIVIDE</code></td><td>顯示藍／紅左右點集；只有兩組 x 範圍確實分開時，才畫垂直分割線。</td></tr>
+          <tr><td><code>SHOW_POINT</code></td><td>單點子圖建立，以橘色標出目前生成點。</td></tr>
+          <tr><td><code>BEFORE_MERGE</code></td><td>在計算 HP 前暫停，顯示藍色左子圖、紅色右子圖與各自凸包。</td></tr>
+          <tr><td><code>SHOW_HP</code></td><td>HP 已計算、舊邊尚未修剪；綠線直接來自本次合併使用的 HP。</td></tr>
+          <tr><td><code>AFTER_MERGE</code></td><td>以黑色顯示修剪合併後子圖，紫色虛線顯示新凸包。</td></tr>
+        </tbody></table></div>
+        <p>n 個不同點共有 <code>n + (n − 1) + 3(n − 1) = 5n − 4</code> 個事件（n ≥ 1）。<code>completed_step_diagrams</code> 用生成點集合識別已完成子圖；父圖合併後移除兩個子圖，避免畫面重複。最後一個事件顯示後，再由 <code>_finish</code> 取得最終 Diagram，供存檔使用。</p>
+        <p class="note">目前 <code>run_algorithm</code> 在逐步模式中按下 Run 時，會關閉原 iterator，從目前所有輸入點重新完整計算。最終使用相同核心，但執行進度並未接續原 iterator；這是目前實作與課程「從當時狀態執行至最後」描述的差異。</p>
+
+        <h3 id="design-io">4.10　畫布裁切、檔案讀寫與狀態更新</h3>
+        <p><code>visible_edge</code> 將原精確邊的 t 區間，分別與 <code>0 ≤ x ≤ 600</code>、<code>0 ≤ y ≤ 600</code> 的有效區間取交集。方向分量為零時直接檢查固定座標；區間為空或只有一點就不繪製。裁切成功後才轉成 float，並由 <code>canonical_segment</code> 統一端點次序。<code>diagram_edges</code> 排除不可見邊並排序；這些顯示操作不會改變核心 Diagram。</p>
+        <p><code>read_test_file</code> 先去除每行 # 後的註解，收集 token，再依 n 讀取座標；支援 UTF-8 BOM、多組資料與有限數值檢查，遇到 n = 0 即停止解析後續 token。它會先讀取整份檔案，並非串流逐組載入。<code>save_result_file</code> 先寫去重排序的 P，再寫畫布內的 E；座標整理後再對 E 的四個輸出值排序。<code>read_result_file</code> 則直接將 P/E 還原成 Point／Segment，供結果檔模式顯示，不會重建完整的精確 Diagram。</p>
+        <p>GUI 新增點時會清除失效結果與逐步進度；載入測資、切換組別和清空畫布也需要同步更新狀態。輸出的小數最多三位，因而讀回圖形只是輸出精度下的顯示結果，不能用存檔往返代替幾何正確性驗證。</p>
+
+        <h3 id="design-cost">4.11　複雜度、實作技巧與可改進處</h3>
+        <p>以下以單次合併的生成點數 k、兩子圖總邊數 m、HP 段數 h、交點等距搜尋總工作量 T，以及 HP 提供的不同競爭點數 c 說明。暫把一次有理數運算視為單位成本；實際執行時間還受到分子、分母位元長度影響。</p>
+        <div class="table-wrap"><table><thead><tr><th>操作</th><th>成本與前提</th></tr></thead><tbody>
+          <tr><td>入口去重排序</td><td>排序 O(n log n)；集合操作使用一般平均成本模型。</td></tr>
+          <tr><td>凸包與公切線</td><td>已排序點上的 stack 掃描為 O(k)，不需每層重新排序。</td></tr>
+          <tr><td>HP 追蹤</td><td>以邊界鏈、只前進的 cursor 及字典平均查找成本，記為 O(k + m + h + T)。不能忽略退化交點的等距搜尋成本 T。</td></tr>
+          <tr><td>舊邊修剪</td><td>逐邊檢查競爭點，成本 O(m × c)；邊數與競爭點數皆為 O(k) 時，可達 O(k²)。</td></tr>
+          <tr><td>可見邊整理</td><td>e 條精確邊各自裁切後排序，成本 O(e log e)。逐步模式還會重複整理與繪製中間子圖。</td></tr>
+        </tbody></table></div>
+        <p>課本分治若每次合併為線性，可由 <code>T(n) = T(⌈n/2⌉) + T(⌊n/2⌋) + O(n)</code> 得 O(n log n)。本程式的修剪包含逐邊、逐競爭點比較，單次合併有二次成本；若各層皆以二次合併估算，該部分的遞迴累計為 O(n²)。完整分析仍須納入 HP 的 T 與有理數運算成本，因此不能僅憑使用分治就宣稱整體保證 O(n log n)。</p>
+        <p>記憶體也不只有最終邊：程式保留每次 <code>MergeStep</code> 的子圖參照與邊列表；在各層點、邊總量皆為線性的假設下，歷史紀錄可占 O(n log n) 的列表儲存量。<code>build_step_events</code> 還會額外收集全部事件；GUI 雖採逐次產生事件，仍保留合併紀錄。</p>
+        <p>本實作的技巧包括：入口排序後沿用順序、無限邊使用參數區間、以有理數比較處理拓樸、以傾斜座標統一掃描方向、利用 cell 鏈減少交點候選，以及用相同產生器支援兩種執行模式。這些是工程設計選擇，尚未以對照實驗證明速度提升。後續可優先改善修剪時的相鄰關係存取、讓 Run 接續現有 iterator、提供不保留歷史的運算模式，並加入獨立幾何比對與更多共線／共圓案例，驗證改動是否保持正確。</p>
       </section>
 
       <section id="results">
         <h2>05　軟體測試與實驗結果</h2>
         <h3>實測環境與方法</h3>
+        <p class="small">本節保留 2026-12-07 報告初版的測試紀錄。本次依 voronoi_combined.py 增補程式設計說明，未重新量測下列效能數據。</p>
         <div class="grid"><div class="tile"><strong>CPU</strong>Apple M5，10 核心</div><div class="tile"><strong>記憶體</strong>24 GiB</div><div class="tile"><strong>作業系統</strong>macOS 27.2，arm64</div><div class="tile"><strong>執行環境</strong>Python 3.14.7、PyQt6 6.12.1</div></div>
         <p>Python 為直譯執行，本測試沒有編譯器；上述 Python 版本即執行器版本。測試於 2026-12-07 使用專案虛擬環境執行 <code>read_test_file → compute_voronoi → diagram_edges</code>；秒數由 <code>perf_counter</code> 單次量測，只計算演算法與裁切，不含載入、存檔或 GUI 繪圖。故時間僅供本機參考，並非穩定效能基準。</p>
         <div class="table-wrap"><table><thead><tr><th>測試輸入</th><th>組別／點數</th><th>結果</th><th>合併次數</th><th>畫布內邊數</th><th>計算時間</th><th>輸出檔</th></tr></thead><tbody>
